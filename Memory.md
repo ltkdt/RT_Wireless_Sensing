@@ -16,9 +16,9 @@ as the acknowledged nominal rate — see §2.2. Docs corrected where they claime
 `PATCH /sensing` the capture path never sends, and where they described the 20 PPS
 marker default as the slot-grid rate)
 
-Earlier: 2026-11-22 (docs: `samples/capture_v8.bin` is now the current
-501-record desktop-as-AP sample, distinct from the 691-record capture the tests
-use; `scripts/` and `plot_data/` are gone — no Python tooling is in scope)
+Earlier: 2026-11-22 (docs: `samples/capture_v8.bin` is the single capture fixture,
+committed and used by every test; `scripts/` and `plot_data/` are gone — no Python
+tooling is in scope)
 
 Earlier: 2026-11-22 (Packet Rate card shows Nominal `--pps` next to the
 measured Effective PPS; `metadata.nominal_pps` is now `Option<f64>` and `null`
@@ -48,10 +48,9 @@ src/
   streaming.rs      collect + live decode + dashboard in one process    (bin: streaming)
 web/                static frontend: index.html, style.css, visualizer.js (Canvas 2D, Viridis/Plasma/Jet)
 tests/              capture_v8.rs, dsp.rs, saving.rs, visualization.rs (integration)
-samples/            capture_v8.bin (current sample, 501 records @ 100 PPS, desktop-as-AP) + capture_v8_heatmap.html
+samples/            capture_v8.bin (the 501-record fixture the tests use) + capture_v8_internal.bin
 gallery/            dashboard screenshots embedded in README.md (main_ui, diagnostic_view_panel, dsp_view_panel)
 docs_EN/, docs_VN/  per-module docs in two languages
-artifacts/          git-ignored: legacy capture_v8.bin (691 records @ 20 PPS), 50pps_test.bin, heatmap HTML, decoder output
 ```
 
 No Python tooling is part of this project. The former `scripts/` (ESPectre
@@ -64,24 +63,15 @@ Pipeline: ESP32 → `collection` writes raw bytes → `decoder` parses frames �
 `saving` exports `.npz` → `dsp` processes offline; `visualization`/`streaming`
 render heatmaps (offline file or live).
 
-**Two different files share the name `capture_v8.bin` — do not conflate them:**
-
-| File | Records | Rate | Span | Session / device | Role in the project |
-|---|---|---|---|---|---|
-| `samples/capture_v8.bin` | **501** | 100.01 PPS | 4.999 s | `fbda2f63…` / `0xe3ec7259d2c354a3` | The **current** sample; `samples/capture_v8_heatmap.html` is rendered from it. Recorded with a **desktop machine as the AP**. |
-| repo-root `capture_v8.bin` (copy in git-ignored `artifacts/`) | **691** | 20.00 PPS | 34.499 s | `d95c15bb…` / `0xb78d3a15354ad161` | The **legacy** reference capture locked by the integration tests (§7, §8). |
-
-The name is kept only for the `capture_v8.bin` naming convention; the sample is
-not a newer encoding of the old capture.
-
-**Test data caveat (verified):** `tests/capture_v8.rs` and the visualization unit
-tests read `capture_v8.bin` from the repo root (`CARGO_MANIFEST_DIR`), **not** the
-sample in `samples/`. That file is not tracked — a copy lives in the git-ignored
-`artifacts/`. Run `cp artifacts/capture_v8.bin .` before
-`cargo test --all-targets`, or those tests fail with "capture_v8.bin should exist".
-The tests are pinned to the 691-record capture on purpose; swapping in the
-501-record sample would require updating their expected counts and payload hash
-(code change, deliberately not done here).
+**One capture fixture, committed:** `samples/capture_v8.bin` — an ESP32-C5
+capture, channel 149, HT20, 64 subcarriers, **501 records over 4.999 s at
+~100 PPS**, recorded with a desktop machine as the AP. `src/fixtures.rs` is the
+single place that knows its path (`CARGO_MANIFEST_DIR/samples`), and it is the
+fixture every test reads — unit and integration alike. It ships with the
+repository, so `cargo test --all-targets` needs no setup step. Every golden
+number in the tests derives from this one file: replacing it means updating
+`src/fixtures.rs` (`CAPTURE_V8_FRAMES`, `CAPTURE_V8_DURATION_SECONDS`) and the
+expectations together.
 
 ---
 
@@ -284,14 +274,14 @@ not — the diagnostic trace alone costs ~1 MB per poll (34 s × 100 slots).
 - **`resample()` = `resample_with(…, ResampleOptions::default())`** — one
   implementation; the wrapper exists only so old call sites are untouched, and a
   test asserts the two are bit-identical without a threshold.
-- **Verified on the legacy 691-record capture** (repo-root `capture_v8.bin`,
-  20 PPS per record, resampled to 100 PPS): 3450 grid columns, step
-  exactly 0.01 s, span 0→34.49 s, so t = 1.0 s lands on grid index 100 and the
-  DSP grid aligns with the diagnostic slot grid. Column 0 reproduces the raw
-  amplitude exactly. 3424 observed / 26 bridged / 0 masked — the bridged run is
-  one real 251 ms dropout at frame 584 (≈ t 29.2 s); every other gap ≤ 54 ms.
-  (Measurements taken before `samples/capture_v8.bin` was replaced by the
-  current 501-record, desktop-as-AP sample; see §1.)
+- **Verified on `samples/capture_v8.bin`** (501 records, 100.01 records/s,
+  resampled to the default 100 Hz target): 500 grid columns, step exactly
+  0.01 s, span 0→4.99 s — the same 1:100 ratio as the 100 slots/s diagnostic
+  grid, so t = 1.0 s lands on grid index 100 and the two grids align. Column 0
+  reproduces the raw amplitude exactly. All 500 columns classify as `Observed`
+  (`time_state` all `0`): the fixture is dense, so `--no-dsp` and the default
+  differ only in the grid, and the `Bridged`/`Masked` paths are exercised by
+  unit tests on synthetic gaps rather than by this capture.
 
 ---
 
@@ -498,71 +488,54 @@ instead of raising on the first anomaly.
 
 ---
 
-## 7. Verified facts about the reference capture
+## 7. Verified facts about the capture fixture
 
-The **legacy** `capture_v8.bin` (copy in `artifacts/`, recorded from an ESP32-C5
-at 20 PPS; this is the file the tests use — **not** the 501-record sample in
-`samples/`, see §1), measured with a script mirroring the reference structs and
-cross-checked against ESPectre's `tools.lib.csi_io` parser. That parser and the
-one-off verification script are external references only: no Python tooling is
-kept in this repository.
+`samples/capture_v8.bin` is the single fixture (§1), decoded with
+`cargo run --bin decode -- samples/capture_v8.bin`.
 
 | Property | Value |
 |---|---|
-| File size | 174,132 bytes |
+| File size | 126,252 bytes |
 | Frame size | 252 bytes (60 + 192) |
-| Frame count | **691**, zero trailing bytes |
-| Session ID | `d95c15bbdae409e6afdc3191016cadbb` (constant) |
-| Device ID | `0xb78d3a15354ad161` |
+| Frame count | **501**, zero trailing bytes |
+| Session ID | `fbda2f633382991ee1cfd33e6cc4d559` (constant) |
+| Device ID | `0xe3ec7259d2c354a3` |
 | Chip | 5 = **C5** |
-| Frame flags | 10 = `0b1010` = `WIFI_RX_TS_VALID | FRESH` |
-| CSI record flags | same value 10, on all 691 records |
-| PHY / LTF / width | 3 / 3 / 1 = **VHT / VHT-LTF / 20 MHz** |
+| Record flags | `0x0a` = `WIFI_RX_TS_VALID \| FRESH` |
+| PHY / LTF / width | `vht` / `vht-ltf` / 20 MHz |
 | Channel | 149 (5 GHz), constant |
-| RSSI | -38 … -34 dBm |
-| Noise floor | -94 dBm, constant |
+| RSSI / noise floor | -45 dBm / -95 dBm (first record) |
 | Subcarriers / payload | 64 / 128 bytes, constant |
-| Header length | 60 and 64, constant |
-| `stream_sequence` | 1 … 691, dense |
-| `seq_num` (record) | 1 … 691, dense, matches stream sequence |
-| `fresh_record_total` | 1 … 691, dense |
-| Drop / backpressure counters | 0 throughout |
-| Capture span | 34.499 s, ~19.99 PPS (median `device_ticks_us` delta 50,016 µs) |
-| `device_ticks_us` | strictly increasing |
-| Always-null bins | `{0,1,2,3,32,61,62,63}` → centered HT20 confirmed |
-| Never-null bins | 4–31, 33–60 |
-| Max abs I/Q sample | 38 |
-| Payload SHA-256 | `840ba4c87683f055cb4e28537b84c4124f1968ccb7a3556c113405070e3b9b11` |
-| File SHA-256 | `dd98ef43d7dbe9f9fd899398f91aa2bf36e85682e5bd79fc1c9e88c91b2ae938` |
-| Sum of all raw I/Q bytes | -42,069 |
-| Payload FNV-1a 64 (locked by `tests/capture_v8.rs`) | `0x6446fc78e2c7f3e6` |
-| Global amplitude mean / std | 24.768 / 10.369 |
-| First record, bin 4 | raw `[Q=5, I=-20]`, amp 20.615528, phase 2.896614 |
+| Header length | 60 (envelope) and 64 (record), constant |
+| `stream_sequence` | 1 … 501, dense (0 gaps, 0 missing) |
+| Drop / backpressure counters | 0 → 0 throughout |
+| Capture span | 4.999 s, 100.01 records/s |
+| Payload FNV-1a 64 | `0xe89ed88960fad0b4` |
+| File SHA-256 | `be9ffb4147c7dcb2086ce73bf4df1b84afcf2b19b7d012ba6e812098ed6a2a7d` |
 
-**Cross-validation results (one-off, historical):** Rust decoder vs ESPectre's
-Python parser (`tools.lib.csi_io.parse_csi_record`): **691/691 records, 0
-metadata mismatches**, 15,899 field comparisons, 0 mismatches. The verification
-script lived in the now-removed `scripts/` and is not part of this project;
-re-running the check would mean re-creating it against ESPectre's own checkout.
-Demo decode run: 34.499 s, 20.00 records/s, 0 gaps, 0 drops, 0 backpressure.
+The golden numbers in `tests/capture_v8.rs` derive from this file; `src/fixtures.rs`
+(`CAPTURE_V8_FRAMES = 501`, `CAPTURE_V8_DURATION_SECONDS = 4.999_075`) records the
+two the rest of the suite reuses.
 
 ---
 
 ## 8. Testing
 
 ```bash
-cp artifacts/capture_v8.bin .   # tests expect it at the repo root
 cargo test --all-targets
 cargo clippy --all-targets
 ```
 
-- `tests/capture_v8.rs` locks the whole-file decode of the real capture (691
-  records, payload FNV `0x6446fc78e2c7f3e6`, byte-level first-record fields).
+No setup step: the fixture is committed (§1).
+
+- `tests/capture_v8.rs` locks the whole-file decode (501 records, payload FNV
+  `0xe89ed88960fad0b4`, byte-level first-record fields).
 - `tests/saving.rs` verifies the `.npz` layout and golden values;
   `tests/dsp.rs` and `tests/visualization.rs` cover the other modules.
-- The Rust-vs-Python differential check is **not** runnable from this repo
-  (`scripts/verify_decoder.py` was removed with the Python tooling); the numbers
-  above are its historical result on the 691-record capture.
+- Unit tests live beside their code in `#[cfg(test)]` modules. The decoders'
+  negative cases are table-driven (`rejects_malformed_single_frames`,
+  `rejects_broken_stream_history`), so one function covers many corruptions and
+  each row still names its own case on failure.
 
 ---
 
@@ -577,9 +550,5 @@ cargo clippy --all-targets
   view yet.
 - Export of the raw DSP arrays for further analysis outside the CSV is open; the
   CSV is currently the only export path.
-- The tests are pinned to the legacy 691-record capture. Adopting
-  `samples/capture_v8.bin` (501 records, desktop-as-AP) as the test fixture would
-  mean updating their frame counts, payload hash and golden values, and deciding
-  how the sample is shipped (it is currently outside the ignored `artifacts/`).
 - Custom ESP32 firmware may be built in this repository in the future; today the
   firmware is external and unmodified.

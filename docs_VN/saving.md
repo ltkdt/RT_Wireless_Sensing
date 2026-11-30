@@ -49,7 +49,8 @@ timestamp_ms[i] = (device_ticks_us[i] - device_ticks_us[0]) / 1000
 Hệ quả:
 
 - Giá trị đầu tiên chính xác là `0.0`.
-- Đơn vị là miligiây (`f64`); ở 20 PPS khoảng cách là khoảng 50 ms.
+- Đơn vị là miligiây (`f64`); khoảng cách là `1 / effective_pps`, ví dụ 10 ms ở
+  100 PPS.
 - Thời gian là thời gian mẫu từ thiết bị, không phải thời gian đến HTTP, vì vậy
   jitter mạng và thời gian giải mã không ảnh hưởng đến chúng.
 - `device_ticks_us` phải khác không và không giảm. Bản ghi vi phạm
@@ -148,13 +149,13 @@ cargo run --bin save -- --help
 Đầu vào mặc định là `capture_v8.bin`. Đầu ra mong đợi cho bản ghi kho:
 
 ```text
-input        : capture_v8.bin
-output       : capture_v8.npz (389274 bytes)
-records      : 691
+input        : samples/capture_v8.bin
+output       : capture_v8.npz (290474 bytes)
+records      : 501
 subcarriers  : 64
 arrays       : 129
-duration     : 34499.075 ms
-rate         : 20.00 records/s
+duration     : 4999.419 ms
+rate         : 100.01 records/s
 ```
 
 ## Đọc kết quả
@@ -166,8 +167,8 @@ import numpy as np
 
 with np.load("capture_v8.npz") as data:
     print(len(data.files))          # 129
-    t = data["timestamp_ms"]        # (691,) float64, bắt đầu từ 0.0
-    amp = data["amplitude_04"]      # (691,) float32, subcarrier đầu tiên hoạt động
+    t = data["timestamp_ms"]        # (501,) float64, bắt đầu từ 0.0
+    amp = data["amplitude_04"]      # (501,) float32, subcarrier đầu tiên hoạt động
     phase = data["phase_04"]
     matrix = np.stack([data[f"amplitude_{k:02d}"] for k in range(64)], axis=1)
 ```

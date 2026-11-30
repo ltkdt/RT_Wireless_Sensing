@@ -491,44 +491,40 @@ mod tests {
     }
 
     #[test]
-    fn every_non_external_mode_counts_as_internal() {
-        for mode in ["ping", "dns", "dns_tcp", "wifi_raw"] {
-            let status = DeviceStatus {
-                traffic_generator_mode: Some(mode.to_string()),
-                csi_target_pps: None,
-            };
-            assert_eq!(status.is_internal(), Some(true), "mode: {mode}");
-            assert_eq!(
-                status.traffic_generator(),
-                Some(TrafficGenerator::Internal),
-                "mode: {mode}"
-            );
-        }
-    }
-
-    #[test]
-    fn wrong_device_mode_is_fatal() {
-        // The full matrix from the plan's D3c.
+    fn mode_classification_and_require_mode_agree() {
+        // One table for both questions about a reported mode: how it maps to
+        // [`TrafficGenerator`], and whether `require_mode` accepts it. Every
+        // non-`external` value is internal, including ones this crate does not
+        // know yet.
         let cases = [
-            ("external", TrafficGenerator::Internal, false),
-            ("ping", TrafficGenerator::External, false),
-            ("dns", TrafficGenerator::External, false),
-            ("wifi_raw", TrafficGenerator::External, false),
+            ("external", TrafficGenerator::External, false),
             ("ping", TrafficGenerator::Internal, true),
-            ("external", TrafficGenerator::External, true),
+            ("dns", TrafficGenerator::Internal, true),
+            ("dns_tcp", TrafficGenerator::Internal, true),
+            ("wifi_raw", TrafficGenerator::Internal, true),
         ];
 
-        for (actual, requested, should_pass) in cases {
+        for (mode, expected, is_internal) in cases {
             let status = DeviceStatus {
-                traffic_generator_mode: Some(actual.to_string()),
+                traffic_generator_mode: Some(mode.to_string()),
                 csi_target_pps: Some(100),
             };
-            let result = require_mode(Some(&status), requested);
+            assert_eq!(status.is_internal(), Some(is_internal), "mode: {mode}");
             assert_eq!(
-                result.is_ok(),
-                should_pass,
-                "actual={actual} requested={requested:?}"
+                status.traffic_generator(),
+                Some(expected),
+                "mode: {mode}"
             );
+
+            // The device serves a run only when its own generator matches the
+            // one requested.
+            for requested in [TrafficGenerator::External, TrafficGenerator::Internal] {
+                assert_eq!(
+                    require_mode(Some(&status), requested).is_ok(),
+                    requested == expected,
+                    "actual={mode} requested={requested:?}"
+                );
+            }
         }
     }
 

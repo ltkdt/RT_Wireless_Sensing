@@ -9,7 +9,7 @@ Nó lấy bản ghi CSI từ [decoder](decoder.md) và hiển thị chúng dư�
 phù hợp với yêu cầu trong `plan.md`.
 
 ```text
-capture_v8.bin ──decode──► VisualizationData ──export──► capture_v8_heatmap.html
+capture_v8.bin ──decode──► VisualizationData ──export──► <output>.html
                              ├─ metadata                  (bảng điều khiển độc lập đơn tệp)
                              ├─ timestamps (giây)       HOẶC
                              ├─ amplitudes [N, 64]   ──serve──► http://127.0.0.1:8080/

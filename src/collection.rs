@@ -951,66 +951,6 @@ mod tests {
 
     // --- D15: the output suffix and its inverse -----------------------------
 
-    #[test]
-    fn resolved_output_appends_internal_suffix() {
-        let internal = CollectionConfig {
-            traffic_generator: TrafficGenerator::Internal,
-            ..CollectionConfig::default()
-        };
-        assert_eq!(
-            internal.resolved_output(),
-            PathBuf::from("capture_v8_internal.bin")
-        );
-
-        let explicit = CollectionConfig {
-            output_is_default: false,
-            ..internal.clone()
-        };
-        assert_eq!(explicit.resolved_output(), PathBuf::from(DEFAULT_OUTPUT));
-
-        let external = CollectionConfig {
-            traffic_generator: TrafficGenerator::External,
-            ..CollectionConfig::default()
-        };
-        assert_eq!(external.resolved_output(), PathBuf::from(DEFAULT_OUTPUT));
-
-        let no_extension = CollectionConfig {
-            output: PathBuf::from("capture_v8"),
-            ..internal
-        };
-        assert_eq!(
-            no_extension.resolved_output(),
-            PathBuf::from("capture_v8_internal")
-        );
-    }
-
-    #[test]
-    fn traffic_mode_from_filename_is_the_inverse() {
-        // Round-trip: every name `resolved_output` can produce reads back as
-        // the mode that produced it.
-        for output in ["capture_v8.bin", "capture_v8", "run.1.bin"] {
-            let internal = CollectionConfig {
-                output: PathBuf::from(output),
-                traffic_generator: TrafficGenerator::Internal,
-                ..CollectionConfig::default()
-            };
-            let name = internal.resolved_output();
-            assert_eq!(
-                traffic_mode_from_filename(name.to_str().unwrap()),
-                Some(TrafficGenerator::Internal),
-                "{output} should round-trip"
-            );
-        }
-
-        // Negative cases: a name alone proves nothing about an arbitrary file.
-        assert_eq!(traffic_mode_from_filename("capture_v8.bin"), None);
-        assert_eq!(traffic_mode_from_filename("internal.bin"), None);
-        assert_eq!(
-            traffic_mode_from_filename("capture_internal_v8.bin"),
-            None,
-            "the suffix must be terminal"
-        );
-    }
 
     #[test]
     fn with_output_clears_the_default_flag() {
@@ -1107,108 +1047,147 @@ mod tests {
         }
     }
 
-    #[test]
-    fn marker_free_appends_its_own_suffix() {
-        assert_eq!(
-            marker_free().resolved_output(),
-            PathBuf::from("capture_v8_marker_free.bin")
-        );
+    /// One run shape and the output name it must produce, plus how that name
+    /// reads back. The suffix and its inverse are the same mapping, so a row
+    /// checks both directions at once — including the `_internal` case, which
+    /// otherwise needs a near-identical test of its own.
+    struct OutputCase {
+        name: &'static str,
+        config: fn() -> CollectionConfig,
+        suffix: Option<&'static str>,
+    }
 
-        // An explicit --output is honoured verbatim, like the internal suffix.
-        let explicit = CollectionConfig {
-            output_is_default: false,
-            ..marker_free()
-        };
-        assert_eq!(explicit.resolved_output(), PathBuf::from(DEFAULT_OUTPUT));
-
-        let no_extension = CollectionConfig {
-            output: PathBuf::from("capture_v8"),
-            ..marker_free()
-        };
-        assert_eq!(
-            no_extension.resolved_output(),
-            PathBuf::from("capture_v8_marker_free")
-        );
-
-        // The two suffixes never collide, and `_internal` still wins because
-        // internal mode cannot be marker-free.
-        assert_ne!(
-            marker_free().resolved_output(),
-            CollectionConfig {
-                traffic_generator: TrafficGenerator::Internal,
-                ..CollectionConfig::default()
-            }
-            .resolved_output()
-        );
+    fn output_cases() -> [OutputCase; 3] {
+        [
+            OutputCase {
+                name: "external with markers",
+                config: CollectionConfig::default,
+                suffix: None,
+            },
+            OutputCase {
+                name: "internal",
+                config: || CollectionConfig {
+                    traffic_generator: TrafficGenerator::Internal,
+                    ..CollectionConfig::default()
+                },
+                suffix: Some("_internal"),
+            },
+            OutputCase {
+                name: "marker-free",
+                config: marker_free,
+                suffix: Some("_marker_free"),
+            },
+        ]
     }
 
     #[test]
-    fn marker_free_from_filename_is_the_inverse() {
-        let name = marker_free().resolved_output();
-        assert!(marker_free_from_filename(name.to_str().unwrap()));
-
-        for output in ["capture_v8.bin", "capture_v8", "run.1.bin"] {
-            let config = CollectionConfig {
-                output: PathBuf::from(output),
-                ..marker_free()
+    fn output_suffixes_and_their_inverses_agree() {
+        for case in output_cases() {
+            let config = (case.config)();
+            let expected = match case.suffix {
+                Some(suffix) => format!("capture_v8{suffix}.bin"),
+                None => DEFAULT_OUTPUT.to_string(),
             };
-            assert!(
-                marker_free_from_filename(config.resolved_output().to_str().unwrap()),
-                "{output} should round-trip"
+            let resolved = config.resolved_output();
+            assert_eq!(resolved, PathBuf::from(&expected), "{}: default", case.name);
+
+            // Each readable hint must describe the run the name came from.
+            let name = resolved.to_str().expect("utf-8 name");
+            assert_eq!(
+                traffic_mode_from_filename(name) == Some(TrafficGenerator::Internal),
+                config.traffic_generator == TrafficGenerator::Internal,
+                "{}: traffic-mode hint",
+                case.name
+            );
+            assert_eq!(
+                marker_free_from_filename(name),
+                case.suffix == Some("_marker_free"),
+                "{}: marker-free hint",
+                case.name
+            );
+
+            // An explicit --output is honoured verbatim; an extensionless
+            // default name still gains the suffix.
+            let explicit = CollectionConfig {
+                output_is_default: false,
+                ..config.clone()
+            };
+            assert_eq!(
+                explicit.resolved_output(),
+                PathBuf::from(DEFAULT_OUTPUT),
+                "{}: explicit name",
+                case.name
+            );
+            let bare = CollectionConfig {
+                output: PathBuf::from("capture_v8"),
+                ..config
+            };
+            let expected_bare = match case.suffix {
+                Some(suffix) => format!("capture_v8{suffix}"),
+                None => "capture_v8".to_string(),
+            };
+            assert_eq!(
+                bare.resolved_output(),
+                PathBuf::from(expected_bare),
+                "{}: extensionless",
+                case.name
             );
         }
 
-        // A plain capture is not known to be marker-free, and the suffix must
-        // be terminal; the `_internal` suffix says nothing about markers.
-        assert!(!marker_free_from_filename("capture_v8.bin"));
-        assert!(!marker_free_from_filename("capture_v8_internal.bin"));
-        assert!(!marker_free_from_filename("marker_free.bin"));
-        assert!(!marker_free_from_filename("capture_marker_free_v8.bin"));
+        // A suffix must be terminal, and a name alone proves nothing: neither
+        // suffix may be inferred from the other one's name.
+        for name in [
+            "capture_v8.bin",
+            "internal.bin",
+            "marker_free.bin",
+            "capture_internal_v8.bin",
+            "capture_marker_free_v8.bin",
+        ] {
+            assert_eq!(traffic_mode_from_filename(name), None, "{name}");
+            assert!(
+                !marker_free_from_filename(name),
+                "{name} must not claim marker-free"
+            );
+        }
     }
 
-    #[test]
-    fn marker_free_summary_lines_do_not_claim_this_host_sends() {
-        let summary = CollectionSummary {
+    /// A marker-free summary over the same run shape, varying only `--pps`.
+    fn marker_free_summary(pps: Option<f64>) -> CollectionSummary {
+        CollectionSummary {
             output: PathBuf::from("capture_v8_marker_free.bin"),
             bytes_written: 1,
             duration: Duration::from_secs(1),
-            configured_pps: DEFAULT_PPS,
+            configured_pps: pps.map_or(DEFAULT_PPS, |pps| pps as u32),
             traffic_mode: TrafficGenerator::External,
             marker_free: true,
             device_traffic_mode: Some("external".to_string()),
-            nominal_pps: None,
-            nominal_pps_source: None,
+            nominal_pps: pps,
+            nominal_pps_source: pps.map(|_| NominalPpsSource::Argument),
             capabilities: "{}".to_string(),
-        };
+        }
+    }
+
+    #[test]
+    fn marker_free_summary_credits_another_station_and_keeps_the_acknowledged_rate() {
+        // Without --pps the marker default must not become a declared rate.
+        let without = marker_free_summary(None);
         assert!(
-            summary.device_line().contains("another station"),
+            without.device_line().contains("another station"),
             "line: {}",
-            summary.device_line()
+            without.device_line()
         );
-        assert!(!summary.device_line().contains("this host"));
-        // No --pps was given: the marker default must not become the nominal.
-        assert!(!summary.rate_line().contains("20 PPS"));
-        assert!(summary.rate_line().contains("no --pps"));
-    }
+        assert!(!without.device_line().contains("this host"));
+        let line = without.rate_line();
+        assert!(line.contains("no --pps"), "line: {line}");
+        assert!(!line.contains("20 PPS"), "line: {line}");
 
-    #[test]
-    fn marker_free_summary_reports_the_acknowledged_rate() {
-        let summary = CollectionSummary {
-            output: PathBuf::from("capture_v8_marker_free.bin"),
-            bytes_written: 1,
-            duration: Duration::from_secs(1),
-            configured_pps: 100,
-            traffic_mode: TrafficGenerator::External,
-            marker_free: true,
-            device_traffic_mode: Some("external".to_string()),
-            nominal_pps: Some(100.0),
-            nominal_pps_source: Some(NominalPpsSource::Argument),
-            capabilities: "{}".to_string(),
-        };
-        let line = summary.rate_line();
+        // With --pps the acknowledged rate is reported, attributed to the other
+        // station rather than to this host.
+        let with = marker_free_summary(Some(100.0));
+        let line = with.rate_line();
         assert!(line.contains("100 PPS"), "line: {line}");
         assert!(line.contains("another station"), "line: {line}");
-        assert!(summary.device_line().contains("another station"));
+        assert!(with.device_line().contains("another station"));
     }
 
     // --- D3c: a wrong mode is fatal, at the collection boundary -------------

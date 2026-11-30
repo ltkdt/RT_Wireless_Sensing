@@ -1278,87 +1278,275 @@ mod tests {
         assert_eq!(packets[1].frame.stream_sequence, 2);
     }
 
-    #[test]
-    fn rejects_bad_frame_magic() {
-        let mut frame = valid_frame(1, &[1, 2]);
-        set_u32(&mut frame, 0, 0xdead_beef);
-        let mut decoder = FrameStreamDecoder::new();
-        decoder.push(&frame);
-        assert!(matches!(
-            decoder.next_frame(),
-            Err(DecodeError::BadFrameMagic { offset: 0, .. })
-        ));
+    /// One corrupted frame: how to break a valid one, and the variant that must
+    /// come out. Every rejection case shares this shape, so they are a table
+    /// instead of one near-identical function each.
+    struct Rejection {
+        /// Case name, printed on failure.
+        name: &'static str,
+        /// Corrupts a valid single-frame buffer.
+        corrupt: fn(&mut Vec<u8>),
+        /// True when `error` is the expected variant.
+        matches: fn(&DecodeError) -> bool,
+    }
+
+    /// Rejections detected in the **first** frame, with no stream history.
+    fn single_frame_rejections() -> Vec<Rejection> {
+        vec![
+            Rejection {
+                name: "bad frame magic",
+                corrupt: |frame| set_u32(frame, 0, 0xdead_beef),
+                matches: |error| matches!(error, DecodeError::BadFrameMagic { offset: 0, .. }),
+            },
+            Rejection {
+                name: "protocol version",
+                corrupt: |frame| frame[4] = 2,
+                matches: |error| {
+                    matches!(
+                        error,
+                        DecodeError::UnsupportedProtocolVersion { offset: 4, .. }
+                    )
+                },
+            },
+            Rejection {
+                name: "record version in the prefix",
+                corrupt: |frame| frame[5] = 7,
+                matches: |error| {
+                    matches!(
+                        error,
+                        DecodeError::UnsupportedRecordVersion { offset: 5, .. }
+                    )
+                },
+            },
+            Rejection {
+                name: "record version in the record",
+                corrupt: |frame| frame[62] = 7,
+                matches: |error| {
+                    matches!(
+                        error,
+                        DecodeError::UnsupportedRecordVersion { offset: 62, .. }
+                    )
+                },
+            },
+            Rejection {
+                name: "prefix length",
+                corrupt: |frame| set_u16(frame, 6, 64),
+                matches: |error| {
+                    matches!(
+                        error,
+                        DecodeError::BadFrameHeaderLength { offset: 6, .. }
+                    )
+                },
+            },
+            Rejection {
+                name: "reserved flags",
+                corrupt: |frame| set_u16(frame, 34, 1),
+                matches: |error| matches!(error, DecodeError::NonZeroFrameFlags { offset: 34, .. }),
+            },
+            Rejection {
+                name: "zero record length",
+                corrupt: |frame| set_u16(frame, 32, 0),
+                matches: |error| matches!(error, DecodeError::RecordLengthOutOfRange { .. }),
+            },
+            Rejection {
+                name: "oversized record length",
+                corrupt: |frame| set_u16(frame, 32, MAX_RECORD_BYTES + 1),
+                matches: |error| matches!(error, DecodeError::RecordLengthOutOfRange { .. }),
+            },
+            Rejection {
+                name: "record magic",
+                corrupt: |frame| set_u16(frame, 60, 0x1234),
+                matches: |error| matches!(error, DecodeError::BadRecordMagic { offset: 60, .. }),
+            },
+            Rejection {
+                name: "short record header",
+                corrupt: |frame| frame[63] = 60,
+                matches: |error| matches!(error, DecodeError::RecordHeaderTooShort { found: 60, .. }),
+            },
+            Rejection {
+                name: "zero payload length",
+                corrupt: |frame| {
+                    set_u16(frame, 70, 0); // num_sc
+                    set_u16(frame, 72, 0); // csi_len
+                    set_u16(frame, 32, 64); // envelope: header only
+                },
+                matches: |error| matches!(error, DecodeError::ZeroPayloadLength { .. }),
+            },
+            Rejection {
+                name: "payload length mismatch",
+                corrupt: |frame| {
+                    set_u16(frame, 70, 64); // num_sc says 64 ...
+                    set_u16(frame, 72, 4); // ... but the payload is 4 bytes
+                },
+                matches: |error| matches!(error, DecodeError::PayloadLengthMismatch { .. }),
+            },
+            Rejection {
+                name: "oversized payload",
+                corrupt: |frame| {
+                    set_u16(frame, 70, 257); // 257 * 2 == 514 > 512
+                    set_u16(frame, 72, 514);
+                },
+                matches: |error| matches!(error, DecodeError::PayloadTooLarge { found: 514, .. }),
+            },
+            Rejection {
+                name: "record length mismatch",
+                corrupt: |frame| set_u16(frame, 32, 64), // drops the 2-byte payload
+                matches: |error| matches!(error, DecodeError::RecordLengthMismatch { .. }),
+            },
+            Rejection {
+                name: "counter mismatch between layers",
+                corrupt: |frame| set_u32(frame, 66, 99), // record seq_num
+                matches: |error| {
+                    matches!(
+                        error,
+                        DecodeError::CounterMismatch {
+                            field: "seq_num",
+                            expected: 1,
+                            found: 99,
+                            ..
+                        }
+                    )
+                },
+            },
+            Rejection {
+                name: "transport counter mismatch",
+                corrupt: |frame| set_u64(frame, 105, 7), // record transport counter
+                matches: |error| {
+                    matches!(
+                        error,
+                        DecodeError::CounterMismatch {
+                            field: "transport_counter",
+                            ..
+                        }
+                    )
+                },
+            },
+        ]
     }
 
     #[test]
-    fn rejects_unsupported_protocol_version() {
-        let mut frame = valid_frame(1, &[1, 2]);
-        frame[4] = 2;
-        let mut decoder = FrameStreamDecoder::new();
-        decoder.push(&frame);
-        assert!(matches!(
-            decoder.next_frame(),
-            Err(DecodeError::UnsupportedProtocolVersion { offset: 4, .. })
-        ));
+    fn rejects_malformed_single_frames() {
+        for case in single_frame_rejections() {
+            let mut frame = valid_frame(1, &[1, 2]);
+            (case.corrupt)(&mut frame);
+
+            let mut decoder = FrameStreamDecoder::new();
+            decoder.push(&frame);
+            match decoder.next_frame() {
+                Err(error) => assert!(
+                    (case.matches)(&error),
+                    "{}: unexpected variant {error:?}",
+                    case.name
+                ),
+                Ok(packet) => panic!("{}: frame decoded as {packet:?}", case.name),
+            }
+        }
+    }
+
+    /// Rejections that need a *first* frame to establish stream history.
+    fn sequence_rejections() -> Vec<Rejection> {
+        vec![
+            Rejection {
+                name: "changed session id",
+                corrupt: |frame| {
+                    let mut second = build_prefix(2, 2, 66, 0, 0, [0x22; SESSION_ID_LEN]);
+                    second.extend_from_slice(&build_record(2, &[3, 4]));
+                    frame.extend_from_slice(&second);
+                },
+                matches: |error| matches!(error, DecodeError::SessionChanged { .. }),
+            },
+            Rejection {
+                name: "stream sequence does not increase",
+                corrupt: |frame| frame.extend_from_slice(&valid_frame(1, &[3, 4])),
+                matches: |error| {
+                    matches!(
+                        error,
+                        DecodeError::StreamSequenceNotIncreasing {
+                            previous: 1,
+                            found: 1,
+                            ..
+                        }
+                    )
+                },
+            },
+            Rejection {
+                name: "fresh total does not advance by one",
+                corrupt: |frame| frame.extend_from_slice(&build_frame(2, 4, 0, 0, &[3, 4])),
+                matches: |error| {
+                    matches!(
+                        error,
+                        DecodeError::FreshTotalNotSequential {
+                            previous: 1,
+                            found: 4,
+                            ..
+                        }
+                    )
+                },
+            },
+            Rejection {
+                name: "drop counter goes backwards",
+                corrupt: |frame| {
+                    frame.extend_from_slice(&build_frame(2, 2, 3, 0, &[3, 4]));
+                },
+                matches: |error| {
+                    matches!(
+                        error,
+                        DecodeError::DropCounterWentBackwards {
+                            previous: 5,
+                            found: 3,
+                            ..
+                        }
+                    )
+                },
+            },
+            Rejection {
+                name: "backpressure counter goes backwards",
+                corrupt: |frame| {
+                    frame.extend_from_slice(&build_frame(2, 2, 0, 3, &[3, 4]));
+                },
+                matches: |error| {
+                    matches!(
+                        error,
+                        DecodeError::BackpressureCounterWentBackwards {
+                            previous: 5,
+                            found: 3,
+                            ..
+                        }
+                    )
+                },
+            },
+        ]
     }
 
     #[test]
-    fn rejects_unsupported_record_version_in_prefix() {
-        let mut frame = valid_frame(1, &[1, 2]);
-        frame[5] = 7;
-        let mut decoder = FrameStreamDecoder::new();
-        decoder.push(&frame);
-        assert!(matches!(
-            decoder.next_frame(),
-            Err(DecodeError::UnsupportedRecordVersion { offset: 5, .. })
-        ));
-    }
+    fn rejects_broken_stream_history() {
+        // The counters these cases test are seeded by the first frame, so the
+        // table's `corrupt` only appends the offending frame; the prefix is
+        // built here with the starting values each row expects.
+        for (case, first) in sequence_rejections()
+            .into_iter()
+            .zip([(1, 1, 5, 0), (1, 1, 0, 0), (1, 1, 0, 0), (1, 1, 5, 0), (1, 1, 0, 5)])
+        {
+            let (seq, fresh, drops, backpressure) = first;
+            let mut bytes = build_frame(seq, fresh, drops, backpressure, &[1, 2]);
+            (case.corrupt)(&mut bytes);
 
-    #[test]
-    fn rejects_bad_prefix_length() {
-        let mut frame = valid_frame(1, &[1, 2]);
-        set_u16(&mut frame, 6, 64);
-        let mut decoder = FrameStreamDecoder::new();
-        decoder.push(&frame);
-        assert!(matches!(
-            decoder.next_frame(),
-            Err(DecodeError::BadFrameHeaderLength { offset: 6, .. })
-        ));
-    }
-
-    #[test]
-    fn rejects_a_changed_session_id() {
-        let mut bytes = valid_frame(1, &[1, 2]);
-        // Second frame, different session id.
-        let mut second = build_prefix(2, 2, 66, 0, 0, [0x22; SESSION_ID_LEN]);
-        second.extend_from_slice(&build_record(2, &[3, 4]));
-        bytes.extend_from_slice(&second);
-
-        let mut decoder = FrameStreamDecoder::new();
-        decoder.push(&bytes);
-        assert!(decoder.next_frame().expect("first frame").is_some());
-        assert!(matches!(
-            decoder.next_frame(),
-            Err(DecodeError::SessionChanged { .. })
-        ));
-    }
-
-    #[test]
-    fn rejects_stream_sequence_that_does_not_increase() {
-        let mut bytes = valid_frame(1, &[1, 2]);
-        bytes.extend_from_slice(&valid_frame(1, &[3, 4]));
-
-        let mut decoder = FrameStreamDecoder::new();
-        decoder.push(&bytes);
-        assert!(decoder.next_frame().expect("first frame").is_some());
-        assert!(matches!(
-            decoder.next_frame(),
-            Err(DecodeError::StreamSequenceNotIncreasing {
-                previous: 1,
-                found: 1,
-                ..
-            })
-        ));
+            let mut decoder = FrameStreamDecoder::new();
+            decoder.push(&bytes);
+            assert!(
+                decoder.next_frame().expect("first frame").is_some(),
+                "{}: the first frame must be accepted",
+                case.name
+            );
+            match decoder.next_frame() {
+                Err(error) => assert!(
+                    (case.matches)(&error),
+                    "{}: unexpected variant {error:?}",
+                    case.name
+                ),
+                Ok(packet) => panic!("{}: second frame decoded as {packet:?}", case.name),
+            }
+        }
     }
 
     #[test]
@@ -1372,43 +1560,7 @@ mod tests {
     }
 
     #[test]
-    fn rejects_nonzero_frame_flags() {
-        let mut frame = valid_frame(1, &[1, 2]);
-        set_u16(&mut frame, 34, 1);
-        let mut decoder = FrameStreamDecoder::new();
-        decoder.push(&frame);
-        assert!(matches!(
-            decoder.next_frame(),
-            Err(DecodeError::NonZeroFrameFlags { offset: 34, .. })
-        ));
-    }
-
-    #[test]
-    fn rejects_zero_record_length() {
-        let mut frame = valid_frame(1, &[1, 2]);
-        set_u16(&mut frame, 32, 0);
-        let mut decoder = FrameStreamDecoder::new();
-        decoder.push(&frame);
-        assert!(matches!(
-            decoder.next_frame(),
-            Err(DecodeError::RecordLengthOutOfRange { .. })
-        ));
-    }
-
-    #[test]
-    fn rejects_oversized_record_length() {
-        let mut frame = valid_frame(1, &[1, 2]);
-        set_u16(&mut frame, 32, MAX_RECORD_BYTES + 1);
-        let mut decoder = FrameStreamDecoder::new();
-        decoder.push(&frame);
-        assert!(matches!(
-            decoder.next_frame(),
-            Err(DecodeError::RecordLengthOutOfRange { .. })
-        ));
-    }
-
-    #[test]
-    fn rejects_fresh_total_jump() {
+    fn rejects_fresh_total_jump_on_first_frame() {
         let mut decoder = FrameStreamDecoder::new();
         decoder.push(&build_frame(1, 2, 0, 0, &[1, 2]));
         assert!(matches!(
@@ -1422,186 +1574,10 @@ mod tests {
     }
 
     #[test]
-    fn rejects_fresh_total_that_does_not_advance_by_one() {
-        let mut bytes = valid_frame(1, &[1, 2]);
-        bytes.extend_from_slice(&build_frame(2, 4, 0, 0, &[3, 4]));
-
-        let mut decoder = FrameStreamDecoder::new();
-        decoder.push(&bytes);
-        assert!(decoder.next_frame().expect("first frame").is_some());
-        assert!(matches!(
-            decoder.next_frame(),
-            Err(DecodeError::FreshTotalNotSequential {
-                previous: 1,
-                found: 4,
-                ..
-            })
-        ));
-    }
-
-    #[test]
-    fn rejects_drop_counter_going_backwards() {
-        let mut bytes = build_frame(1, 1, 5, 0, &[1, 2]);
-        bytes.extend_from_slice(&build_frame(2, 2, 3, 0, &[3, 4]));
-
-        let mut decoder = FrameStreamDecoder::new();
-        decoder.push(&bytes);
-        assert!(decoder.next_frame().expect("first frame").is_some());
-        assert!(matches!(
-            decoder.next_frame(),
-            Err(DecodeError::DropCounterWentBackwards {
-                previous: 5,
-                found: 3,
-                ..
-            })
-        ));
-    }
-
-    #[test]
-    fn rejects_backpressure_counter_going_backwards() {
-        let mut bytes = build_frame(1, 1, 0, 5, &[1, 2]);
-        bytes.extend_from_slice(&build_frame(2, 2, 0, 3, &[3, 4]));
-
-        let mut decoder = FrameStreamDecoder::new();
-        decoder.push(&bytes);
-        assert!(decoder.next_frame().expect("first frame").is_some());
-        assert!(matches!(
-            decoder.next_frame(),
-            Err(DecodeError::BackpressureCounterWentBackwards {
-                previous: 5,
-                found: 3,
-                ..
-            })
-        ));
-    }
-
-    #[test]
-    fn rejects_bad_record_magic() {
-        let mut frame = valid_frame(1, &[1, 2]);
-        set_u16(&mut frame, 60, 0x1234);
-        let mut decoder = FrameStreamDecoder::new();
-        decoder.push(&frame);
-        assert!(matches!(
-            decoder.next_frame(),
-            Err(DecodeError::BadRecordMagic { offset: 60, .. })
-        ));
-    }
-
-    #[test]
-    fn rejects_short_record_header() {
-        let mut frame = valid_frame(1, &[1, 2]);
-        frame[63] = 60;
-        let mut decoder = FrameStreamDecoder::new();
-        decoder.push(&frame);
-        assert!(matches!(
-            decoder.next_frame(),
-            Err(DecodeError::RecordHeaderTooShort { found: 60, .. })
-        ));
-    }
-
-    #[test]
-    fn rejects_zero_payload_length() {
-        let mut frame = valid_frame(1, &[1, 2]);
-        set_u16(&mut frame, 70, 0); // num_sc
-        set_u16(&mut frame, 72, 0); // csi_len
-        set_u16(&mut frame, 32, 64); // envelope record_len: header only
-        let mut decoder = FrameStreamDecoder::new();
-        decoder.push(&frame);
-        assert!(matches!(
-            decoder.next_frame(),
-            Err(DecodeError::ZeroPayloadLength { .. })
-        ));
-    }
-
-    #[test]
-    fn rejects_payload_length_mismatch() {
-        let mut frame = valid_frame(1, &[1, 2]);
-        set_u16(&mut frame, 70, 64); // num_sc says 64 ...
-        set_u16(&mut frame, 72, 4); // ... but payload is 4 bytes
-        let mut decoder = FrameStreamDecoder::new();
-        decoder.push(&frame);
-        assert!(matches!(
-            decoder.next_frame(),
-            Err(DecodeError::PayloadLengthMismatch { .. })
-        ));
-    }
-
-    #[test]
-    fn rejects_oversized_payload() {
-        let mut frame = valid_frame(1, &[1, 2]);
-        set_u16(&mut frame, 70, 257); // 257 * 2 == 514 > 512
-        set_u16(&mut frame, 72, 514);
-        let mut decoder = FrameStreamDecoder::new();
-        decoder.push(&frame);
-        assert!(matches!(
-            decoder.next_frame(),
-            Err(DecodeError::PayloadTooLarge { found: 514, .. })
-        ));
-    }
-
-    #[test]
-    fn rejects_record_length_mismatch() {
-        // Envelope claims only the 64-byte header, but the record also carries
-        // a 2-byte payload.
-        let mut frame = valid_frame(1, &[1, 2]);
-        set_u16(&mut frame, 32, 64);
-        let mut decoder = FrameStreamDecoder::new();
-        decoder.push(&frame);
-        assert!(matches!(
-            decoder.next_frame(),
-            Err(DecodeError::RecordLengthMismatch { .. })
-        ));
-    }
-
-    #[test]
-    fn rejects_counter_mismatch_between_layers() {
-        let mut frame = valid_frame(1, &[1, 2]);
-        set_u32(&mut frame, 66, 99); // record seq_num
-        let mut decoder = FrameStreamDecoder::new();
-        decoder.push(&frame);
-        assert!(matches!(
-            decoder.next_frame(),
-            Err(DecodeError::CounterMismatch {
-                field: "seq_num",
-                expected: 1,
-                found: 99,
-                ..
-            })
-        ));
-    }
-
-    #[test]
-    fn rejects_transport_counter_mismatch() {
-        let mut frame = valid_frame(1, &[1, 2]);
-        set_u64(&mut frame, 105, 7); // record transport counter (60 + 45)
-        let mut decoder = FrameStreamDecoder::new();
-        decoder.push(&frame);
-        assert!(matches!(
-            decoder.next_frame(),
-            Err(DecodeError::CounterMismatch {
-                field: "transport_counter",
-                ..
-            })
-        ));
-    }
-
-    #[test]
-    fn rejects_nonzero_record_version() {
-        let mut frame = valid_frame(1, &[1, 2]);
-        frame[62] = 7;
-        let mut decoder = FrameStreamDecoder::new();
-        decoder.push(&frame);
-        assert!(matches!(
-            decoder.next_frame(),
-            Err(DecodeError::UnsupportedRecordVersion { offset: 62, .. })
-        ));
-    }
-
-    #[test]
-    fn reports_trailing_bytes() {
+    fn finish_distinguishes_trailing_bytes_from_truncation() {
+        // Trailing garbage after a complete frame.
         let mut bytes = valid_frame(1, &[1, 2]);
         bytes.extend_from_slice(&[0xaa, 0xbb, 0xcc]);
-
         let mut decoder = FrameStreamDecoder::new();
         decoder.push(&bytes);
         assert!(decoder.next_frame().expect("frame").is_some());
@@ -1610,13 +1586,10 @@ mod tests {
             decoder.finish(),
             Err(DecodeError::TrailingBytes { count: 3, .. })
         ));
-    }
 
-    #[test]
-    fn reports_truncated_final_frame() {
+        // A complete prefix with an incomplete record.
         let frame = valid_frame(1, &[1, 2]);
         let mut decoder = FrameStreamDecoder::new();
-        // Complete prefix, incomplete record.
         decoder.push(&frame[..70]);
         assert!(decoder.next_frame().expect("waiting for body").is_none());
         assert!(matches!(
@@ -1624,6 +1597,7 @@ mod tests {
             Err(DecodeError::Truncated { needed, available: 70, .. }) if needed == 126
         ));
     }
+
 
     #[test]
     fn treats_zero_noise_floor_sentinel_as_unknown() {

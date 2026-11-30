@@ -27,8 +27,8 @@ Currently this is used for Wi-Fi CSI sensing.
     `bin/streaming.rs`, `bin/device.rs` — standalone CLIs for each module.
 - **Web** (`web/`): HTML5, CSS3, and Vanilla JavaScript with HTML Canvas 2D for
   interactive heatmap rendering.
-- **Samples** (`samples/`): a recorded V8 capture (`capture_v8.bin`) and the
-  dashboard HTML rendered from it (`capture_v8_heatmap.html`).
+- **Samples** (`samples/`): recorded V8 captures — `capture_v8.bin` (external
+  mode, also the test fixture) and `capture_v8_internal.bin`.
 - **Gallery** (`gallery/`): screenshots of the dashboard views, used by this
   README.
 - **Documentation** (`docs_EN/`, `docs_VN/`): per-module API and
@@ -88,7 +88,7 @@ Assuming the ESP32 device is flashed with ESpectre firmware, the ESP is connecte
 sudo create_ap --ieee80211n --ieee80211ac --vht-chwidth 20 -c 149 wlan0 wlan0 your_ssid your_pass
 ``` 
 
-Then, unside ESpectre folder, run:
+Then, inside the ESpectre folder, run:
 
 ```bash
 ./espectre provision --ssid your_ssid
@@ -123,7 +123,7 @@ cargo run --bin decode -- capture_v8.bin --quiet
 # Export numeric arrays: capture_v8.bin -> capture_v8.npz
 cargo run --bin save -- capture_v8.bin
 
-# Visualize 2D amplitude heatmap (generates standalone capture_v8_heatmap.html)
+# Visualize 2D amplitude heatmap (writes a standalone HTML dashboard)
 cargo run --bin visualize -- samples/capture_v8.bin --open
 
 # Collect and visualize live at the same time (open http://127.0.0.1:8080)
@@ -134,12 +134,10 @@ python3 -c 'import numpy as np; d=np.load("capture_v8.npz"); print(len(d.files),
 ```
 
 The bundled sample `samples/capture_v8.bin` decodes to 501 records over 4.999 s
-at 100.01 records/s and produces `129` arrays of length `501`;
-`samples/capture_v8_heatmap.html` is the dashboard rendered from it. The file
-name follows the `capture_v8.bin` naming convention only — it is **not** the
-older 691-record capture that the integration tests still use (see
-[Tests](#tests)). It was recorded with a desktop machine acting as the access
-point (AP), as described in [Quick start](#quick-start).
+at 100.01 records/s and produces `129` arrays of length `501`; it is also the
+fixture the test suite runs against, so a fresh clone can verify its results. It
+was recorded with a desktop machine acting as the access point (AP), as
+described in [Quick start](#quick-start).
 
 An example of the Web UI interface during streaming:
 ![plot_ui](/gallery/main_ui.png)
@@ -171,93 +169,87 @@ cargo test --all-targets
 cargo clippy --all-targets
 ```
 
-The integration tests decode an older reference capture (`capture_v8.bin`, 691
-frames, 34.5 s at 20 PPS, payload hash `0x6446fc78e2c7f3e6`) and verify the
-exported `.npz` layout and values. That file is not tracked; the tests expect it
-at the repository root, so copy the git-ignored copy into place first:
-
-```bash
-cp artifacts/capture_v8.bin .
-cargo test --all-targets
-```
+No setup step: the tests decode the committed fixture `samples/capture_v8.bin`
+(501 records over 4.999 s, ~100 PPS) and verify the decoded fields and the
+exported `.npz` layout. Because every golden number derives from that one file,
+replacing it means updating `src/fixtures.rs` and the expectations together.
 
 
 ---
 
 # RT-Wireless-Sensing (Tiếng Việt)
 
-Một framework cảm biến và định vị vô tuyến theo thời gian thực được xây dựng bằng Rust,
-hỗ trợ thu thập tín hiệu RF, xử lý và suy luận AI tại edge cho các ứng dụng như
-nhận dạng hoạt động con người và định vị trong nhà. Hiện tại được sử dụng cho cảm biến CSI Wi-Fi.
+Một framework cảm biến và định vị vô tuyến thời gian thực được xây dựng bằng Rust,
+hỗ trợ thu thập, xử lý tín hiệu RF và suy luận AI tại biên (edge AI) cho các ứng
+dụng như nhận diện hoạt động con người và định vị trong nhà. Hiện tại, dự án
+đang được sử dụng cho cảm biến Wi-Fi CSI.
 
-## Cấu trúc
+## Cấu trúc dự án
 
 - **Rust** (`src/`):
-  - `collection.rs` — ghi dữ liệu CSI thô (byte) từ thiết bị ESPectre.
-  - `decoder.rs` — Giải mã dòng dữ liệu thô CSI ra dữ liệu I/Q và các header..
-  - `saving.rs` — giải mã bản ghi và xuất mảng timestamp, biên độ, và pha
-    sang `.npz`.
-  - `dsp/` — xử lý tín hiệu offline trên CSI đã giải mã (`CsiSignal`): chuẩn hóa,
-    resample, lọc Hampel/biquad, FFT/STFT. Chỉ thư viện.
-  - `visualization.rs` — chuẩn bị dữ liệu CSI đã giải mã để render heatmap biên độ 2D.
-  - `streaming.rs` — thu thập và giải mã CSI đồng thời phục vụ bảng điều khiển heatmap trượt 30 giây.
-  - `csi_header.rs` — schema bản ghi V8 64-byte được sử dụng bởi bộ giải mã.
-  - `main.rs` — nhị phân mặc định; chạy mô-đun thu thập với cài đặt mặc định.
-  - `bin/collect.rs`, `bin/decode.rs`, `bin/save.rs`, `bin/visualize.rs`,
-    `bin/streaming.rs` — các CLI độc lập cho từng mô-đun.
-- **Web** (`web/`): HTML5, CSS3, và Vanilla JavaScript với HTML Canvas 2D để
-  render heatmap tương tác.
-- **Mẫu** (`samples/`): một bản ghi V8 (`capture_v8.bin`) và trang HTML dashboard
-  được render từ nó (`capture_v8_heatmap.html`).
-- **Gallery** (`gallery/`): ảnh chụp các chế độ xem của dashboard, dùng cho README này.
-- **Tài liệu** (`docs_EN/`, `docs_VN/`): API theo mô-đun và tham chiếu lệnh độc lập,
-  bằng tiếng Anh và tiếng Việt.
+  - `collection.rs` — ghi lại luồng dữ liệu CSI thô từ thiết bị ESPectre.
+  - `device.rs` — quản lý chế độ lưu lượng (traffic mode) và tốc độ mục tiêu của thiết bị thu (RX): đọc `GET /sensing`, từ chối ghi dữ liệu nếu sai chế độ, và là nơi duy nhất có quyền thay đổi chế độ (thông qua `bin/device.rs`).
+  - `decoder.rs` — phân tích cú pháp (parse) và xác thực các bản ghi CSI V8.
+  - `saving.rs` — giải mã dữ liệu thu được và xuất các mảng mốc thời gian (timestamp), biên độ (amplitude) và pha (phase) sang định dạng `.npz`.
+  - `dsp/` — xử lý tín hiệu ngoại tuyến (offline) trên dữ liệu CSI đã giải mã (`CsiSignal`): chuẩn hóa, lấy mẫu lại (resampling) toàn bộ bản ghi, bộ lọc Hampel/biquad, biến đổi FFT/STFT. Chỉ đóng vai trò thư viện.
+  - `visualization.rs` — chuẩn bị dữ liệu CSI đã giải mã để hiển thị biểu đồ nhiệt (heatmap) biên độ 2D.
+  - `streaming.rs` — thu thập và giải mã CSI theo thời gian thực, đồng thời cung cấp dashboard hiển thị heatmap trượt trong cửa sổ 30 giây.
+  - `csi_header.rs` — cấu trúc (schema) bản ghi V8 64-byte được dùng bởi bộ giải mã.
+  - `main.rs` — tệp thực thi mặc định; chạy mô-đun thu thập với các thiết lập mặc định.
+  - `bin/collect.rs`, `bin/decode.rs`, `bin/save.rs`, `bin/visualize.rs`, `bin/streaming.rs`, `bin/device.rs` — các công cụ dòng lệnh (CLI) độc lập cho từng mô-đun.
+- **Web** (`web/`): HTML5, CSS3 và Vanilla JavaScript kết hợp HTML Canvas 2D để hiển thị heatmap tương tác.
+- **Dữ liệu mẫu** (`samples/`): các bản ghi V8 mẫu — `capture_v8.bin` (chế độ external, cũng là fixture của bộ kiểm thử) và `capture_v8_internal.bin`.
+- **Thư viện ảnh** (`gallery/`): ảnh chụp màn hình các giao diện của dashboard, dùng minh họa trong README này.
+- **Tài liệu** (`docs_EN/`, `docs_VN/`): tài liệu tham chiếu API và hướng dẫn sử dụng các lệnh độc lập cho từng mô-đun, bằng tiếng Anh và tiếng Việt.
 
-Dự án này sử dụng dữ liệu của ESPectre theo cách riêng: nó tự quản lý schema bản
-ghi, bộ giải mã, phần xử lý và phần hiển thị. Dự án **không** dùng bộ công cụ
-Python của ESPectre hay các script vẽ biểu đồ/thống kê của ESPectre — những thứ
-đó nằm ngoài phạm vi và không thuộc kho lưu trữ này. Firmware ESP32 tùy biến có
-thể được xây dựng tại đây trong tương lai.
+Dự án này khai thác dữ liệu từ ESPectre theo cách riêng: tự quản lý schema bản ghi, bộ giải mã, quy trình xử lý cũng như giao diện hiển thị. Dự án **không** sử dụng bộ công cụ Python hay các script vẽ biểu đồ/thống kê của ESPectre — các thành phần này nằm ngoài phạm vi và không thuộc kho mã nguồn (repository) này. Firmware ESP32 tùy chỉnh có thể sẽ được phát triển tại đây trong tương lai.
 
-## Mô-đun
+## Các mô-đun
 
-| Mô-đun | Nguồn | Chức năng | Tài liệu | Lệnh độc lập |
+| Mô-đun | Mã nguồn | Chức năng | Tài liệu | Lệnh độc lập |
 |---|---|---|---|---|
-| **Thu thập** | `src/collection.rs` | Mở `/espectre/v1/csi`, gửi marker UDP, và ghi dòng byte thô vào tệp `.bin`. `--marker-free` ghi lưu lượng external do trạm khác tạo ra | [docs_EN/collection.md](docs_EN/collection.md) | `cargo run --bin collect` |
-| **Giải mã** | `src/decoder.rs` | Phân tích từng phần prefix HTTP 60-byte và header CSI V8 64-byte, xác thực bộ đếm, và phơi bày I/Q thô cùng biên độ/pha. | [docs_EN/decoder.md](docs_EN/decoder.md) | `cargo run --bin decode -- capture_v8.bin` |
-| **Lưu trữ** | `src/saving.rs` | Giải mã tệp `.bin` đã thu thập và ghi tệp `.npz` cùng tên gốc với 1 timestamp + 64 biên độ + 64 pha (tổng 129 cho 64 subcarrier). | [docs_EN/saving.md](docs_EN/saving.md) | `cargo run --bin save -- capture_v8.bin` |
-| **DSP** | `src/dsp/` | Xử lý tín hiệu đồng bộ trên CSI đã giải mã (`CsiSignal`): chuẩn hóa, resample toàn bản ghi, lọc Hampel/biquad, FFT/STFT. Chỉ thư viện, không có nhị phân. | [docs_EN/dsp.md](docs_EN/dsp.md) | — |
-| **Hiển thị** | `src/visualization.rs` | Render bảng điều khiển heatmap biên độ CSI 2D thông qua HTML Canvas 2D, có thể xuất dưới dạng HTML độc lập hoặc phục vụ qua HTTP. | [docs_EN/visualization.md](docs_EN/visualization.md) | `cargo run --bin visualize -- capture_v8.bin` |
-| **Phát trực tuyến** | `src/streaming.rs` | Thu thập và giải mã CSI trực tiếp, phục vụ heatmap trượt 30 giây với 3 giây khởi động, làm mới 500 ms, và tính toán độ chiếm chỗ khi nhấp. | [docs_EN/streaming.md](docs_EN/streaming.md) | `cargo run --bin streaming -- --help` |
+| **Collection** (Thu thập) | `src/collection.rs` | Mở kết nối `/espectre/v1/csi`, gửi các gói tin đánh dấu (UDP marker) theo tốc độ PPS (Packet per Second) cấu hình sẵn, và ghi luồng byte thô vào tệp `.bin`. Tùy chọn `--marker-free` cho phép ghi lại lưu lượng ngoại vi do một trạm khác phát ra. | [docs_VN/collection.md](docs_VN/collection.md) | `cargo run --bin collect` |
+| **Decoder** (Giải mã) | `src/decoder.rs` | Phân tích tuần tự tiền tố HTTP 60-byte và header CSI V8 64-byte, kiểm tra tính hợp lệ của bộ đếm, và trích xuất dữ liệu I/Q thô cùng biên độ/pha. | [docs_VN/decoder.md](docs_VN/decoder.md) | `cargo run --bin decode -- capture_v8.bin` |
+| **Saving** (Lưu trữ) | `src/saving.rs` | Giải mã tệp `.bin` đã thu thập và xuất ra tệp `.npz` cùng tên gồm 1 mảng timestamp + 64 mảng biên độ + 64 mảng pha (tổng cộng 129 mảng cho 64 sóng mang con - subcarrier). | [docs_VN/saving.md](docs_VN/saving.md) | `cargo run --bin save -- capture_v8.bin` |
+| **DSP** (Xử lý tín hiệu) | `src/dsp/` | Xử lý tín hiệu đồng bộ trên dữ liệu CSI đã giải mã (`CsiSignal`): chuẩn hóa, lấy mẫu lại toàn bộ bản ghi, loại bỏ nhiễu ngoại lai Hampel/trung vị, bộ lọc thông thấp/cao/dải biquad (LPF/HPF/BPF), biến đổi FFT/STFT. Chỉ là thư viện, không có tệp thực thi. | [docs_VN/dsp.md](docs_VN/dsp.md) | — |
+| **Visualization** (Trực quan hóa) | `src/visualization.rs` | Hiển thị dashboard heatmap biên độ CSI 2D qua HTML Canvas 2D, hỗ trợ xuất ra tệp HTML độc lập hoặc chạy qua HTTP, đi kèm chế độ xem khe thời gian (diagnostic slot view) để phân tích tình trạng thiếu hụt PPS. | [docs_VN/visualization.md](docs_VN/visualization.md) | `cargo run --bin visualize -- capture_v8.bin` |
+| **Streaming** (Phát trực tuyến) | `src/streaming.rs` | Thu thập và giải mã CSI trực tiếp, hiển thị heatmap trượt 30 giây với 3 giây khởi động (warm-up), tần suất làm mới 500 ms và tính toán tỷ lệ lấp đầy (occupancy) khi nhấp chuột. | [docs_VN/streaming.md](docs_VN/streaming.md) | `cargo run --bin streaming -- --help` |
 
 Schema bản ghi V8 chung ở `src/csi_header.rs` và được tài liệu hóa cùng với bộ giải mã.
 
-## Pipeline
+## Luồng xử lý (Pipeline)
 
-1. ESPectre ([github.com/francescopace/espectre](https://github.com/francescopace/espectre))
-   chạy trên ESP32 và sản xuất CSI qua endpoint HTTP `/espectre/v1/csi`.
-   Kho lưu trữ này không sửa đổi firmware.
-2. Mô-đun **thu thập** đọc (không bao giờ ghi đè) chế độ lưu lượng của thiết bị,
-   gửi marker UDP ở PPS được cấu hình khi ở chế độ external, và ghi nội dung
-   phản hồi thô vào `capture_v8.bin`. Nhị phân `main` mặc định làm điều này mà
-   không có đối số.
-3. Mô-đun **giải mã** chuyển đổi các byte đó thành giá trị `CsiPacket` (metadata +
-   I/Q thô). Nó hỗ trợ tệp, socket, và khung chia trên nhiều lần đọc.
-4. Mô-đun **lưu trữ** giải mã bản ghi và ghi `capture_v8.npz` với
-   `timestamp_ms`, `amplitude_00..63`, và `phase_00..63`. Timestamp bắt đầu từ
-   0, sử dụng đồng hồ mẫu đơn điệu của thiết bị (`device_ticks_us`).
-5. Lệnh **phát trực tuyến** kết hợp thu thập, giải mã trực tiếp, và
-   hiển thị trong một quá trình: nó ghi tệp `.bin` thô, khởi động bảng điều khiển
-   ngay lập tức, chờ 3 giây, rồi làm mới heatmap trượt 30 giây
-   mỗi 500 ms. Nhấp vào một điểm báo cáo độ chiếm chỗ của giây đó:
-   `N_có_dữ_liệu / N` khe, trong đó `N` là PPS được cấu hình.
-6. Mô-đun **dsp** xử lý CSI đã giải mã offline: các bộ nạp `CsiSignal`
-   (`.bin`/`.npz`), chuẩn hóa, resample lên trục thời gian đều, bộ lọc Hampel và
-   biquad, và phổ FFT/STFT.
-7. Công việc hạ nguồn (inference model ONNX cho định vị) có thể tiêu thụ các gói tin đã giải mã
-   hoặc mảng `.npz`. Pipeline AI chưa được triển khai.
+1. ESPectre ([github.com/francescopace/espectre](https://github.com/francescopace/espectre)) chạy trên ESP32 và xuất dữ liệu CSI qua endpoint HTTP `/espectre/v1/csi`. Kho mã nguồn này không can thiệp vào firmware của ESPectre.
+2. Mô-đun **collection** đọc (tuyệt đối không ghi đè) chế độ lưu lượng của thiết bị, gửi các UDP marker theo tốc độ PPS đã cấu hình khi ở chế độ external, và lưu nội dung phản hồi thô vào tệp `capture_v8.bin`. Tệp thực thi mặc định `main` sẽ chạy tác vụ này mà không cần truyền tham số.
+3. Mô-đun **decoder** chuyển đổi các byte thô thành các giá trị `CsiPacket` (bao gồm metadata và dữ liệu I/Q thô). Bộ giải mã hỗ trợ đọc từ tệp, socket, cũng như xử lý các khung dữ liệu (frame) bị phân mảnh qua nhiều lần đọc.
+4. Mô-đun **saving** giải mã bản ghi và xuất ra tệp `capture_v8.npz` chứa `timestamp_ms`, `amplitude_00..63`, và `phase_00..63`. Mốc thời gian tính bằng mili-giây và bắt đầu từ 0, dựa trên đồng hồ lấy mẫu đơn điệu của thiết bị (`device_ticks_us`).
+5. Lệnh **streaming** gộp chung việc thu thập, giải mã trực tiếp và trực quan hóa vào một tiến trình duy nhất: ghi dữ liệu thô ra `.bin`, khởi chạy dashboard ngay lập tức, chờ 3 giây khởi động, sau đó cập nhật heatmap trượt 30 giây mỗi 500 ms. Khi nhấp vào một điểm trên biểu đồ, hệ thống sẽ báo cáo tỷ lệ lấp đầy của giây đó: `N_filled / N` khe, với `N` là tốc độ PPS đã cấu hình.
+6. Mô-đun **dsp** xử lý dữ liệu CSI đã giải mã ở chế độ ngoại tuyến: nạp `CsiSignal` (từ `.bin`/`.npz`), chuẩn hóa, nội suy/lấy mẫu lại về lưới thời gian đều, lọc Hampel/biquad và tính toán phổ FFT/STFT.
+7. Các tác vụ phía sau (suy luận mô hình ONNX để định vị) có thể sử dụng trực tiếp các gói tin đã giải mã hoặc các mảng dữ liệu trong `.npz`. Phần pipeline AI này hiện chưa được triển khai.
 
 ## Bắt đầu nhanh
+
+Giả sử thiết bị ESP32 đã được nạp firmware ESPectre và kết nối cùng mạng điểm phát sóng (hotspot) với máy tính — lý tưởng nhất là dùng chính máy tính đó làm điểm phát sóng. Dưới đây là ví dụ lệnh tạo Access Point (AP) trên máy tính Linux:
+
+```bash
+sudo create_ap --ieee80211n --ieee80211ac --vht-chwidth 20 -c 149 wlan0 wlan0 your_ssid your_pass
+```
+
+Tiếp theo, di chuyển vào thư mục chứa ESPectre và chạy lệnh cấu hình Wi-Fi:
+
+```bash
+./espectre provision --ssid your_ssid
+```
+
+Nhập mật khẩu Wi-Fi khi được yêu cầu, ESPectre sẽ trả về địa chỉ endpoint của thiết bị:
+
+```text
+Wi-Fi password (ESPECTRE_WIFI_PASSWORD is unset): 
+Improv provisioning completed.
+Device endpoint: http://192.168.12.144:62587/espectre/v1
+```
+
+Sử dụng địa chỉ IP của thiết bị vừa nhận được để chạy các lệnh của ứng dụng:
 
 ```bash
 # Giải mã và kiểm tra bản ghi mẫu có sẵn (không cần thiết bị)
@@ -275,7 +267,7 @@ cargo run --bin decode -- capture_v8.bin --quiet
 # Xuất mảng số: capture_v8.bin -> capture_v8.npz
 cargo run --bin save -- capture_v8.bin
 
-# Hiển thị heatmap biên độ 2D (tạo capture_v8_heatmap.html độc lập)
+# Hiển thị heatmap biên độ 2D (ghi ra một dashboard HTML độc lập)
 cargo run --bin visualize -- samples/capture_v8.bin --open
 
 # Thu thập và hiển thị trực tiếp cùng lúc (mở http://127.0.0.1:8080)
@@ -285,53 +277,38 @@ cargo run --bin streaming -- --ip 10.178.22.9 --output capture_v8.bin --pps 100 
 python3 -c 'import numpy as np; d=np.load("capture_v8.npz"); print(len(d.files), d["timestamp_ms"].shape)'
 ```
 
-Bản ghi mẫu có sẵn `samples/capture_v8.bin` giải mã thành 501 bản ghi trong
-4.999 s với 100.01 bản ghi/s và tạo ra `129` mảng có độ dài `501`;
-`samples/capture_v8_heatmap.html` là dashboard render từ bản ghi đó. Tên tệp chỉ
-theo quy ước đặt tên `capture_v8.bin` — đây **không phải** bản ghi 691 bản ghi cũ
-mà các kiểm tra tích hợp vẫn dùng (xem [Kiểm tra](#kiểm-tra)). Bản ghi này được
-thu với máy tính để bàn đóng vai trò access point (AP), như mô tả ở
-[Bắt đầu nhanh](#bắt-đầu-nhanh).
+Tệp mẫu đi kèm `samples/capture_v8.bin` giải mã ra 501 bản ghi trong 4,999 giây với tốc độ 100,01 bản ghi/giây, tạo ra `129` mảng có độ dài `501`. Đây cũng chính là dữ liệu mẫu mà bộ kiểm thử dùng, nên một bản clone mới có thể tự xác minh kết quả. Dữ liệu mẫu này được thu khi máy tính đóng vai trò là điểm phát sóng (AP), như đã hướng dẫn ở mục [Bắt đầu nhanh](#bắt-đầu-nhanh).
 
-Một ví dụ về giao diện UI Web trong quá trình phát trực tuyến:
+Ví dụ về giao diện Web UI khi phát trực tuyến:
 ![plot_ui](/gallery/main_ui.png)
-Xem chế độ chẩn đoán:
+Giao diện kiểm tra chẩn đoán (Diagnostic view):
 ![diagnostic_view](/gallery/diagnostic_view_panel.png)
-Chế độ DSP:
+Giao diện xử lý tín hiệu (DSP view):
 ![dsp_view](/gallery/dsp_view_panel.png)
 
 ## Tài liệu
 
-- [Danh mục mô-đun và luồng điển hình](docs_EN/README.md)
-- [Mô-đun thu thập](docs_EN/collection.md)
-- [Mô-đun giải mã](docs_EN/decoder.md)
-- [Mô-đun lưu trữ](docs_EN/saving.md)
-- [Mô-đun DSP](docs_EN/dsp.md)
-- [Mô-đun hiển thị](docs_EN/visualization.md)
-- [Mô-đun phát trực tuyến](docs_EN/streaming.md)
+- [Danh mục mô-đun và luồng xử lý điển hình](docs_VN/README.md)
+- [Mô-đun Collection](docs_VN/collection.md)
+- [Mô-đun Decoder](docs_VN/decoder.md)
+- [Mô-đun Saving](docs_VN/saving.md)
+- [Mô-đun DSP](docs_VN/dsp.md)
+- [Mô-đun Visualization](docs_VN/visualization.md)
+- [Mô-đun Streaming](docs_VN/streaming.md)
 
-Tài liệu API cũng có sẵn từ rustdoc:
+Tài liệu API cũng có thể được tạo và xem trực tiếp qua rustdoc:
 
 ```bash
 cargo doc --open
 ```
 
-## Kiểm tra
+## Kiểm thử
+
+Các bài kiểm thử giải mã tệp mẫu đã commit sẵn `samples/capture_v8.bin` (501 bản ghi trong 4,999 giây, ~100 PPS) và đối chiếu các trường đã giải mã cùng cấu trúc tệp `.npz` xuất ra. Không cần bước chuẩn bị nào. Vì mọi giá trị kỳ vọng đều suy ra từ đúng tệp đó, nếu thay tệp mẫu thì phải cập nhật đồng thời `src/fixtures.rs` và các giá trị kỳ vọng.
 
 ```bash
 cargo test --all-targets
 cargo clippy --all-targets
-```
-
-Các kiểm tra tích hợp giải mã một bản ghi tham chiếu cũ (`capture_v8.bin`, 691
-khung, 34.5 s ở 20 PPS, hash payload `0x6446fc78e2c7f3e6`) và xác minh bố cục và
-giá trị của tệp `.npz` đã xuất. Tệp này không được theo dõi trong git; các kiểm
-tra tìm nó ở thư mục gốc của kho lưu trữ, nên hãy chép bản trong `artifacts/`
-(git-ignored) vào trước:
-
-```bash
-cp artifacts/capture_v8.bin .
-cargo test --all-targets
 ```
 
 ---

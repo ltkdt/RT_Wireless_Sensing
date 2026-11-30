@@ -7,7 +7,7 @@ Source: [`src/visualization.rs`](../src/visualization.rs) · Standalone binary:
 This module provides a scientific graphical dashboard for visualizing decoded Wi-Fi CSI data. It retrieves CSI records from the [decoder](decoder.md) and displays them as a 2D amplitude heatmap using the HTML Canvas 2D API, matching the requirements in `plan.md`.
 
 ```text
-capture_v8.bin ──decode──▶ VisualizationData ──export──▶ capture_v8_heatmap.html
+capture_v8.bin ──decode──▶ VisualizationData ──export──▶ <output>.html
                              ├─ metadata                  (standalone single-file dashboard)
                              ├─ timestamps (s)       OR
                              ├─ amplitudes [N, 64]   ──serve───▶ http://127.0.0.1:8080/

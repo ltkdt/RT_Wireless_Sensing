@@ -77,7 +77,7 @@ Kiểm tra: không rỗng, hình dạng khớp nhau, `ticks_us` không giảm
 use std::path::Path;
 use rt_wireless_sensing::dsp::{CsiSignal, DspError, InterpMethod, NormScheme, Window, fft, dominant_peaks};
 
-let signal = CsiSignal::from_capture(Path::new("artifacts/capture_v8.bin"))?;
+let signal = CsiSignal::from_capture(Path::new("samples/capture_v8.bin"))?;
 let signal = signal.normalize(NormScheme::PerSubcarrier);
 let signal = signal.resample(20.0, InterpMethod::CubicSpline)?;
 let signal = signal.hampel(5, 3.0)?;

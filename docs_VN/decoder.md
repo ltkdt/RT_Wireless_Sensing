@@ -140,5 +140,5 @@ checksum payload FNV-1a 64, ID phiên/thiết bị, khoảng cách trình tự, 
 backpressure, thời lượng, và số bản ghi mỗi giây. Mảng I/Q thô không
 được in; sử dụng [`saving`](saving.md) để xuất số.
 
-Tham chiếu xác thực: `capture_v8.bin` phải giải mã thành 691 bản ghi với
-checksum payload `0x6446fc78e2c7f3e6` và zero byte đuôi.
+Tham chiếu xác thực: `samples/capture_v8.bin` phải giải mã thành 501 bản ghi với
+checksum payload `0xe89ed88960fad0b4` và zero byte đuôi.

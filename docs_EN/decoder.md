@@ -140,5 +140,5 @@ payload FNV-1a 64 checksum, session/device ids, sequence gaps, drop and
 backpressure deltas, duration, and records per second. Raw I/Q arrays are not
 printed; use [`saving`](saving.md) for numeric export.
 
-Validation reference: `capture_v8.bin` must decode to 691 records with payload
-hash `0x6446fc78e2c7f3e6` and zero trailing bytes.
+Validation reference: `samples/capture_v8.bin` must decode to 501 records with payload
+hash `0xe89ed88960fad0b4` and zero trailing bytes.

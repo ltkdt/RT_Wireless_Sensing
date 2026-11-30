@@ -50,7 +50,8 @@ timestamp_ms[i] = (device_ticks_us[i] - device_ticks_us[0]) / 1000
 Consequences:
 
 - The first value is exactly `0.0`.
-- The unit is milliseconds (`f64`); at 20 PPS the spacing is about 50 ms.
+- The unit is milliseconds (`f64`); the spacing is `1 / effective_pps`, e.g. 10 ms
+  at 100 PPS.
 - Times are sample times from the device, not HTTP arrival times, so network
   jitter and decode time do not affect them.
 - `device_ticks_us` must be non-zero and non-decreasing. A capture that violates
@@ -151,13 +152,13 @@ The default input is `capture_v8.bin`. Expected output for the repository
 capture:
 
 ```text
-input        : capture_v8.bin
-output       : capture_v8.npz (389274 bytes)
-records      : 691
+input        : samples/capture_v8.bin
+output       : capture_v8.npz (290474 bytes)
+records      : 501
 subcarriers  : 64
 arrays       : 129
-duration     : 34499.075 ms
-rate         : 20.00 records/s
+duration     : 4999.419 ms
+rate         : 100.01 records/s
 ```
 
 ## Reading the result
@@ -169,8 +170,8 @@ import numpy as np
 
 with np.load("capture_v8.npz") as data:
     print(len(data.files))          # 129
-    t = data["timestamp_ms"]        # (691,) float64, starts at 0.0
-    amp = data["amplitude_04"]      # (691,) float32, first live subcarrier
+    t = data["timestamp_ms"]        # (501,) float64, starts at 0.0
+    amp = data["amplitude_04"]      # (501,) float32, first live subcarrier
     phase = data["phase_04"]
     matrix = np.stack([data[f"amplitude_{k:02d}"] for k in range(64)], axis=1)
 ```
