@@ -32,12 +32,18 @@ Displays key capture statistics alongside the heatmap:
 * **Start Time**: Relative start and monotonic device clock (`device_ticks_us`).
 * **Duration**: Total elapsed capture time in seconds.
 * **Decoded Frames**: Total valid CSI records ($N$).
+* **Traffic**: who generated the packets, from `metadata.traffic_mode` plus
+  `metadata.marker_free`. `External` reads "this host sends the UDP markers";
+  a marker-free external capture reads "another station generates the traffic";
+  internal mode reads "the device generates its own traffic".
 * **Packet Rate**: Two values side by side.
   * **Nominal** — the requested `--pps` argument (`metadata.nominal_pps`). When
-    no `--pps` was supplied (`nominal_pps` is `null`), the card shows the default
-    nominal rate (20 PPS, `collection::DEFAULT_PPS` / `DEFAULT_NOMINAL_PPS` in
-    the web layer) in a muted style and says so in the caption; it never
-    presents the default as a requested value.
+    no `--pps` was supplied (`nominal_pps` is `null`) — including a marker-free
+    capture with no acknowledged cadence — the card shows the display default
+    (20 PPS, `DEFAULT_NOMINAL_PPS` in `web/visualizer.js`) in a muted style and
+    says so in the caption; it never presents that default as a requested value.
+    The slot grids do **not** use it: they fall back to the measured rate (see
+    [Occupancy](#4-click-to-compute-occupancy)).
   * **Effective** — the measured rate, `(frames − 1) / duration`, computed from
     device clock deltas (`metadata.effective_pps`). It is always measured, never
     a fallback for the nominal value.
@@ -57,9 +63,11 @@ occupancy = (number of slots containing at least one measurement) / N
 The result is shown in the hover row as **Occupancy (click)**, e.g.
 `87.0% (87/100 @ 24s)`. `N` is the *nominal* rate: the streaming command passes
 `--pps` (`metadata.nominal_pps`), and a capture decoded without `--pps` falls
-back to the default nominal rate (20 PPS) — not to the measured rate, which is
-reported separately as effective PPS. The value is recomputed on each live
-data refresh and disappears when the second leaves the 30 s window.
+back to the rate measured from the device clock (rounded once in Rust) — never
+to a hard-coded default, which would invent a cadence nobody declared. The
+measured rate is also reported separately as effective PPS. The value is
+recomputed on each live data refresh and disappears when the second leaves the
+30 s window.
 
 This is a browser-side calculation over the displayed `timestamps`; no extra
 endpoint is involved.
@@ -181,9 +189,9 @@ rather than guessed.
 
 #### `--pps` for offline files
 
-Without `--pps`, `metadata.nominal_pps` is `null` and the slot grid falls back
-to the default nominal rate (20 PPS), so a capture recorded faster than 20 PPS
-reports more than one measurement per slot. Pass the rate the capture was
+Without `--pps`, `metadata.nominal_pps` is `null` and the slot grid falls back to
+the measured rate, so a capture recorded faster than the browser's 20 PPS display
+default is still binned at its real cadence. Pass the rate the capture was
 recorded at to align the grid, the occupancy readout, and the diagnostic slots
 with the intended size:
 
@@ -306,7 +314,7 @@ cargo run --bin visualize -- capture_v8_internal.bin --pps 100 --duration 5
 | `FILE` | Raw capture file written by `collect` (default: `capture_v8.bin`) |
 | `-o, --output FILE` | Destination path for standalone HTML dashboard (default: `<stem>_heatmap.html`) |
 | `--json FILE` | Path to export JSON visualization data |
-| `--pps PPS` | Nominal packet rate, shown as **Nominal** in the UI, used for the diagnostic/occupancy slot grids and the DSP grid. Without it `metadata.nominal_pps` is `null`, the UI shows the default nominal rate (20 PPS), and the DSP grid uses the measured rate |
+| `--pps PPS` | Nominal packet rate, shown as **Nominal** in the UI, used for the diagnostic/occupancy slot grids and the DSP grid. It is the intended rate, not a measurement. Without it `metadata.nominal_pps` is `null`, the UI shows its 20 PPS display default in a muted style, and the slot/DSP grids use the measured rate |
 | `--duration DUR` | Span of the run that was asked for, in `5`, `5s`, `500ms` or `1m` form. It sets `total_slots = round(span × slots/s)`, so `--duration 5 --pps 100` reports 500 slots even when the recorder overshot its deadline. Without it the span is the recorded one. The capture file is never truncated: records past the span stay in the payload and are counted as `records_past_span` |
 | `--no-dsp` | Skip the precomputed DSP view to keep the payload small; the DSP toggle stays hidden |
 | `--dsp-interp M` | Resampling interpolation: `nearest`, `linear` or `cubic` (default: `cubic`) |
@@ -457,6 +465,7 @@ cargo run --bin streaming -- --ip 10.178.22.9 --output capture_v8.bin --pps 100 
 ```
 
 Metadata field `nominal_pps` is the slot count used by the occupancy readout.
-The streaming module sets it to the configured `--pps`; a capture decoded
-without `--pps` leaves it `null` and the UI shows the default nominal rate
-(20 PPS) next to the measured `effective_pps`.
+The streaming module sets it to the configured `--pps` (or, with `--internal`, to
+the device's `csi_target_pps`); without either, it stays `null` and the slot grids
+use the measured `effective_pps` while the UI shows its 20 PPS display default,
+muted, next to it.

@@ -264,6 +264,7 @@ fn prepare_with(
             nominal_pps: Some(pps),
             nominal_pps_source: None,
             traffic_mode: None,
+            marker_free: false,
             capture_end: true,
             diagnostics,
             // The synthetic fixtures are tiny; the DSP view is exercised by its
@@ -301,6 +302,7 @@ fn diagnostic_trace_is_optional() {
             nominal_pps: Some(100.0),
             nominal_pps_source: None,
             traffic_mode: None,
+            marker_free: false,
             capture_end: true,
             diagnostics: false,
             dsp: None,
@@ -353,6 +355,7 @@ fn dsp_view_is_optional() {
                 nominal_pps: Some(20.0),
                 nominal_pps_source: None,
                 traffic_mode: None,
+                marker_free: false,
                 capture_end: true,
                 diagnostics: false,
                 dsp,
@@ -545,6 +548,7 @@ fn dsp_max_gap_masks_columns() {
             nominal_pps: Some(100.0),
             nominal_pps_source: None,
             traffic_mode: None,
+            marker_free: false,
             capture_end: true,
             diagnostics: false,
             dsp: Some(DspOptions {

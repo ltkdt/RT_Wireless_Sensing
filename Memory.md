@@ -10,7 +10,13 @@ them here. This file is not a changelog.
 > normalization panels) is implemented too — see §2.7 for its decisions. Per-module
 > reference: `docs_EN/dsp.md`, `docs_EN/visualization.md` §6.
 
-Last updated: 2026-11-22 (docs: `samples/capture_v8.bin` is now the current
+Last updated: 2026-11-22 (`--marker-free` on `collect`, `streaming` and the default
+binary: external mode with no markers, `_marker_free` output suffix, and `--pps` kept
+as the acknowledged nominal rate — see §2.2. Docs corrected where they claimed a
+`PATCH /sensing` the capture path never sends, and where they described the 20 PPS
+marker default as the slot-grid rate)
+
+Earlier: 2026-11-22 (docs: `samples/capture_v8.bin` is now the current
 501-record desktop-as-AP sample, distinct from the 691-record capture the tests
 use; `scripts/` and `plot_data/` are gone — no Python tooling is in scope)
 
@@ -95,18 +101,36 @@ The tests are pinned to the 691-record capture on purpose; swapping in the
 
 ### 2.2 Collection behavior
 
-Sequence per run: `GET /capabilities` → `PATCH /sensing` with
-`{"traffic_generator_mode": "external"}` → spawn UDP marker sender (4-byte marker
-`F0 9F 91 BB`, the "👻" emoji, at `pps`) → wait `startup_delay` → `GET /csi` and
-copy chunks verbatim to `output`.
+Sequence per run: `GET /capabilities` → `GET /sensing` (read-only; the capture path
+never PATCHes the device) → `require_mode` → spawn UDP marker sender when
+`markers_enabled()` (4-byte marker `F0 9F 91 BB`, the "👻" emoji, at `pps`) → wait
+`startup_delay` → `GET /csi` and copy chunks verbatim to `output`.
 
+- `markers_enabled() = traffic_generator == External && send_markers` is the **single**
+  predicate both capture paths branch on; `--marker-free` only clears `send_markers`.
+- **Marker-free** (`send_markers: false`, CLI `--marker-free` on `collect`,
+  `streaming` and the default `main`): the device stays in external mode, nothing is
+  sent, and another station (a second ESP32, the AP) supplies the traffic. `--pps`
+  keeps its meaning there — it is the cadence the operator **acknowledges**, so when
+  given it is still published as the nominal rate (`Argument`, approximate because
+  another station drives the packets). The default output gains `_marker_free`;
+  `--internal` + `--marker-free` is `InvalidConfig` (both mean "send nothing"), and
+  `--marker-port` is rejected in either no-sender mode.
+- `--pps` is **acknowledged intent, not a measurement**: it approximates the effective
+  rate only when this host drives the markers. `DEFAULT_PPS` (20) is a *marker* default,
+  so an absent `--pps` yields `nominal_pps: None`, never 20 — `pps_acknowledged()`
+  enforces this on both `resolve_nominal` rungs, so the default binary (which has no
+  `--pps` flag) also reports `None`. The web UI's 20 PPS is a display default only;
+  Rust's slot grids fall back to the measured `effective_pps`
+  (`slot_pps = nominal_pps.unwrap_or(effective_pps)`).
 - Cancellation: the marker task is held in an `AbortOnDrop` guard, so dropping the
   `collect` future aborts both the HTTP request and the marker task.
 - `max_duration: Option<Duration>` (default `None` = until the device closes the
   stream). When set, the streaming loop races each chunk against a deadline and
   returns normally with the `CollectionSummary` (`duration` ≈ the limit). CLI:
   `collect --duration 20` (bare number = seconds; `ms`/`s`/`m`/`h` suffixes work).
-- `validate()`: `pps > 0` and the marker endpoint must parse.
+- `validate()`: `pps > 0` and the marker endpoint must parse — both **only** when
+  `markers_enabled()`.
 
 ### 2.3 Decoder rules
 

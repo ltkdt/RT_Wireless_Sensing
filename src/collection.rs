@@ -109,6 +109,20 @@ pub struct CollectionConfig {
     /// the UDP markers; [`TrafficGenerator::Internal`] means the device
     /// generates its own traffic and no markers are sent.
     pub traffic_generator: TrafficGenerator,
+    /// Whether an external run sends the UDP markers itself.
+    ///
+    /// `true` (the default) is the original behavior: this host is the traffic
+    /// generator. `false` — the `--marker-free` flag — keeps the device in
+    /// external mode but sends nothing, so another station (a second ESP32, an
+    /// access point, a phone) supplies the traffic and this process only
+    /// records. This host no longer drives the cadence, so `--pps` is only the
+    /// *acknowledged* rate there: still reported as the nominal rate when given
+    /// (see [`Self::resolve_nominal`]), but never authoritative.
+    ///
+    /// Only meaningful when [`Self::traffic_generator`] is
+    /// [`TrafficGenerator::External`]: internal mode already sends nothing, so
+    /// the two flags together are rejected by [`Self::validate`].
+    pub send_markers: bool,
     /// `Origin` header sent with every HTTP request.
     pub origin: String,
     /// Destination of the raw CSI byte stream. Overwritten if it exists.
@@ -140,6 +154,7 @@ impl Default for CollectionConfig {
             marker_port: DEFAULT_MARKER_PORT,
             pps: DEFAULT_PPS,
             traffic_generator: TrafficGenerator::External,
+            send_markers: true,
             origin: DEFAULT_ORIGIN.to_string(),
             output: PathBuf::from(DEFAULT_OUTPUT),
             output_is_default: true,
@@ -168,9 +183,10 @@ impl CollectionConfig {
     ///
     /// Marker mode only: [`Self::marker_port`], [`Self::marker_period`] and
     /// [`Self::marker_target`] are meaningless when the device generates its
-    /// own traffic.
+    /// own traffic, or when the operator asked for a marker-free external run
+    /// ([`Self::send_markers`] `false`) and another station supplies it.
     pub fn markers_enabled(&self) -> bool {
-        self.traffic_generator == TrafficGenerator::External
+        self.traffic_generator == TrafficGenerator::External && self.send_markers
     }
 
     /// The nominal rate implied by [`Self::pps`], if one was configured.
@@ -181,6 +197,17 @@ impl CollectionConfig {
     /// this value is only a fallback.
     pub fn nominal_pps(&self) -> Option<f64> {
         (self.pps > 0).then_some(f64::from(self.pps))
+    }
+
+    /// Whether an operator actually acknowledged a rate.
+    ///
+    /// [`DEFAULT_PPS`] exists to *send* markers, not to declare intent, so a
+    /// run that could not have received `--pps` (the default binary, which has
+    /// no such flag) or that sends nothing (marker-free) must not report the
+    /// default as an acknowledged cadence. Such runs set `pps: 0`, the struct's
+    /// spelling for "no rate was given".
+    fn pps_acknowledged(&self) -> bool {
+        self.pps > 0 && (self.markers_enabled() || self.pps != DEFAULT_PPS)
     }
 
     /// ESPectre API base URL derived from [`Self::esp32_ip`] and
@@ -216,20 +243,28 @@ impl CollectionConfig {
 
     /// The path this run actually writes.
     ///
-    /// An internal run that keeps the default output gains an `_internal`
-    /// suffix (`capture_v8.bin` → `capture_v8_internal.bin`) so two
-    /// consecutive runs, one per mode, cannot overwrite each other. An
-    /// explicit `--output` is never renamed, because the operator already chose
-    /// a name. Use [`traffic_mode_from_filename`] to read the hint back.
+    /// A run that keeps the default output gains a suffix describing who
+    /// generated the traffic, so two consecutive runs cannot overwrite each
+    /// other: `_internal` for an internal run (`capture_v8_internal.bin`) and
+    /// `_marker_free` for a marker-free external run
+    /// (`capture_v8_marker_free.bin`). An explicit `--output` is never renamed,
+    /// because the operator already chose a name. Use
+    /// [`traffic_mode_from_filename`] to read the hint back.
     pub fn resolved_output(&self) -> PathBuf {
-        if !self.output_is_default || self.traffic_generator != TrafficGenerator::Internal {
+        if !self.output_is_default {
             return self.output.clone();
         }
+
+        let suffix = match (self.traffic_generator, self.send_markers) {
+            (TrafficGenerator::Internal, _) => "_internal",
+            (TrafficGenerator::External, false) => "_marker_free",
+            (TrafficGenerator::External, true) => return self.output.clone(),
+        };
 
         let Some(stem) = self.output.file_stem().and_then(|stem| stem.to_str()) else {
             return self.output.clone();
         };
-        let renamed = format!("{stem}_internal");
+        let renamed = format!("{stem}{suffix}");
         match self
             .output
             .extension()
@@ -243,11 +278,20 @@ impl CollectionConfig {
     /// Reject settings that would fail later in the run.
     ///
     /// Marker-only settings are only checked when this run sends markers
-    /// ([`Self::markers_enabled`]): an internal run legitimately has no marker
-    /// rate and no marker target. The struct itself stays total, so `pps: 0`
-    /// and a hostname-shaped `esp32_ip` are valid values to *hold*, just not
-    /// valid values to send markers with.
+    /// ([`Self::markers_enabled`]): an internal or marker-free run legitimately
+    /// has no marker rate and no marker target. The struct itself stays total,
+    /// so `pps: 0` and a hostname-shaped `esp32_ip` are valid values to *hold*,
+    /// just not valid values to send markers with.
     fn validate(&self) -> Result<(), CollectionError> {
+        // `--internal` already sends nothing, so pairing it with
+        // `--marker-free` means one of the two flags is a leftover: accepting
+        // both silently would hide that.
+        if self.traffic_generator == TrafficGenerator::Internal && !self.send_markers {
+            return Err(CollectionError::InvalidConfig(
+                "marker-free only applies to external mode, which `--internal` already replaces"
+                    .to_string(),
+            ));
+        }
         if self.markers_enabled() {
             if self.pps == 0 {
                 return Err(CollectionError::InvalidPps);
@@ -266,7 +310,13 @@ impl CollectionConfig {
     ///    wins, and the source is [`NominalPpsSource::Device`].
     /// 2. **Internal mode, device unreadable or silent** — fall back to
     ///    [`Self::nominal_pps`], source [`NominalPpsSource::Argument`].
-    /// 3. **External mode** — the argument only. The device's rate is
+    /// 3. **Marker-free external mode** — the argument only, if one was given.
+    ///    Another station generates the traffic, so the device's rate is
+    ///    irrelevant, but `--pps` is still the cadence the operator
+    ///    *acknowledges*; it is reported as [`NominalPpsSource::Argument`] and
+    ///    is approximate by nature. Without `--pps` the rung falls through to
+    ///    `None`, exactly as in rung 4.
+    /// 4. **External mode** — the argument only. The device's rate is
     ///    deliberately *not* consulted: this process owns the cadence here, so
     ///    a device value would describe traffic nobody is sending.
     ///
@@ -279,14 +329,23 @@ impl CollectionConfig {
         match self.traffic_generator {
             TrafficGenerator::Internal => match status.and_then(|status| status.csi_target_pps) {
                 Some(pps) => (Some(f64::from(pps)), Some(NominalPpsSource::Device)),
+                // Same rule as below: only an acknowledged `--pps` is a rate,
+                // never the 20 PPS marker default.
                 None => match self.nominal_pps() {
-                    Some(pps) => (Some(pps), Some(NominalPpsSource::Argument)),
-                    None => (None, None),
+                    Some(pps) if self.pps_acknowledged() => {
+                        (Some(pps), Some(NominalPpsSource::Argument))
+                    }
+                    _ => (None, None),
                 },
             },
+            // `--pps` is the acknowledged cadence even when another station
+            // drives it; only an *acknowledged* value counts, so a marker-free
+            // run that never received one reports `None`.
             TrafficGenerator::External => match self.nominal_pps() {
-                Some(pps) => (Some(pps), Some(NominalPpsSource::Argument)),
-                None => (None, None),
+                Some(pps) if self.pps_acknowledged() => {
+                    (Some(pps), Some(NominalPpsSource::Argument))
+                }
+                _ => (None, None),
             },
         }
     }
@@ -327,11 +386,28 @@ impl fmt::Display for NominalPpsSource {
 /// with `_internal` was written by an internal run. Anything else returns
 /// `None` — *unknown*, not `External` — because a name proves nothing about an
 /// arbitrary file, and [`crate::visualization`] renders unknown as `—` rather
-/// than guessing.
+/// than guessing. A `_marker_free` stem is also `None`: it was recorded in
+/// external mode, but by a station this process did not drive, so the file name
+/// does not prove who generated the traffic. Use
+/// [`marker_free_from_filename`] for that hint.
 pub fn traffic_mode_from_filename(name: &str) -> Option<TrafficGenerator> {
     let stem = Path::new(name).file_stem().and_then(|stem| stem.to_str())?;
     stem.ends_with("_internal")
         .then_some(TrafficGenerator::Internal)
+}
+
+/// Read the marker-free hint back out of a capture file name.
+///
+/// The inverse of the `_marker_free` suffix that
+/// [`CollectionConfig::resolved_output`] appends: `true` means the capture was
+/// written by an external run that sent no markers. A name without the suffix
+/// returns `false` — *not* known marker-free — since an arbitrary file proves
+/// nothing about its origin.
+pub fn marker_free_from_filename(name: &str) -> bool {
+    Path::new(name)
+        .file_stem()
+        .and_then(|stem| stem.to_str())
+        .is_some_and(|stem| stem.ends_with("_marker_free"))
 }
 
 /// What a successful collection run produced.
@@ -354,6 +430,13 @@ pub struct CollectionSummary {
     pub configured_pps: u32,
     /// Who produced the traffic this run recorded.
     pub traffic_mode: TrafficGenerator,
+    /// Whether this run sent the UDP markers.
+    ///
+    /// `None` means the run did not generate the external traffic itself: the
+    /// device is in a generator mode ([`Self::traffic_mode`] is `Internal`), or
+    /// another station supplied it (`--marker-free`). The nominal *rate* is
+    /// independent of this flag: `--pps` is still the acknowledged cadence.
+    pub marker_free: bool,
     /// The `traffic_generator_mode` the device reported, verbatim.
     ///
     /// `None` when the device could not be read. Kept as the raw string rather
@@ -384,6 +467,10 @@ pub enum CollectionError {
     },
     /// [`CollectionConfig::pps`] was zero.
     InvalidPps,
+    /// The settings contradict each other before any I/O happens.
+    ///
+    /// Currently only `--internal` together with `--marker-free`.
+    InvalidConfig(String),
     /// The device's traffic mode contradicts the one this run needs.
     ///
     /// Fatal: the capture would record nothing (internal requested, device in
@@ -403,6 +490,7 @@ impl fmt::Display for CollectionError {
                 write!(f, "invalid device endpoint {endpoint:?}: {source}")
             }
             Self::InvalidPps => write!(f, "PPS must be greater than zero"),
+            Self::InvalidConfig(detail) => write!(f, "invalid collection settings: {detail}"),
             Self::WrongDeviceMode(mismatch) => write!(f, "{mismatch}"),
             Self::Device(error) => write!(f, "{error}"),
         }
@@ -416,6 +504,7 @@ impl Error for CollectionError {
             Self::Io(error) => Some(error),
             Self::InvalidEndpoint { source, .. } => Some(source),
             Self::InvalidPps => None,
+            Self::InvalidConfig(_) => None,
             Self::WrongDeviceMode(mismatch) => Some(mismatch),
             Self::Device(error) => Some(error),
         }
@@ -466,7 +555,9 @@ impl Drop for AbortOnDrop {
 ///    This is a read: the collector never patches the device.
 /// 3. Verify the mode matches [`CollectionConfig::traffic_generator`] and stop
 ///    with [`CollectionError::WrongDeviceMode`] if it does not.
-/// 4. In external mode, spawn a UDP marker sender at [`CollectionConfig::pps`].
+/// 4. When [`CollectionConfig::markers_enabled`], spawn a UDP marker sender at
+///    [`CollectionConfig::pps`]. A marker-free external run skips this step: the
+///    device stays in external mode and another station supplies the traffic.
 /// 5. Wait [`CollectionConfig::startup_delay`].
 /// 6. `GET /csi` and copy every response chunk verbatim into the output file.
 ///
@@ -537,7 +628,8 @@ where
     // 4. Resolve the nominal rate the same way the live dashboard does.
     let (nominal_pps, nominal_pps_source) = config.resolve_nominal(device_status.as_ref());
 
-    // 5. Send UDP markers at the configured rate, external mode only. The
+    // 5. Send UDP markers at the configured rate. Enabled for an external run
+    //    that keeps `send_markers`; a marker-free run leaves this `None`. The
     //    guard aborts the task when it is dropped, including on cancellation.
     let marker_task = if config.markers_enabled() {
         let socket = Arc::new(UdpSocket::bind("0.0.0.0:0").await?);
@@ -572,6 +664,7 @@ where
         duration,
         configured_pps: config.pps,
         traffic_mode: config.traffic_generator,
+        marker_free: !config.send_markers,
         device_traffic_mode: device_status.and_then(|status| status.traffic_generator_mode),
         nominal_pps,
         nominal_pps_source,
@@ -641,6 +734,9 @@ impl CollectionSummary {
                     "traffic_generator_mode={mode} (internal, the device generates its own traffic)"
                 )
             }
+            (Some(mode), TrafficGenerator::External) if self.marker_free => {
+                format!("traffic_generator_mode={mode} (external, markers are sent by another station)")
+            }
             (Some(mode), TrafficGenerator::External) => {
                 format!("traffic_generator_mode={mode} (external, markers are sent by this host)")
             }
@@ -649,10 +745,19 @@ impl CollectionSummary {
     }
 
     /// The `rate` line: the resolved nominal rate and its provenance.
+    ///
+    /// A marker-free run reports the rate it was given (the acknowledged
+    /// cadence) and says that another station drives it.
     pub fn rate_line(&self) -> String {
         match (self.nominal_pps, self.nominal_pps_source) {
+            (Some(pps), Some(_)) if self.marker_free => {
+                format!("{pps} PPS (acknowledged; another station drives it)")
+            }
             (Some(pps), Some(source)) => format!("{pps} PPS (nominal, from the {source})"),
             (Some(pps), None) => format!("{pps} PPS (nominal)"),
+            (None, _) if self.marker_free => {
+                "no nominal rate (marker-free and no --pps given)".to_string()
+            }
             (None, _) => format!(
                 "{} PPS (marker rate; no nominal rate declared)",
                 self.configured_pps
@@ -921,6 +1026,191 @@ mod tests {
         );
     }
 
+    // --- Marker-free external runs ------------------------------------------
+
+    /// A marker-free run with **no** `--pps`: `pps: 0` is how the struct spells
+    /// "no argument", since the CLI leaves the field at its default only when
+    /// the flag is absent.
+    fn marker_free() -> CollectionConfig {
+        CollectionConfig {
+            pps: 0,
+            send_markers: false,
+            ..CollectionConfig::default()
+        }
+    }
+
+    #[test]
+    fn marker_free_keeps_external_mode_but_sends_nothing() {
+        let config = marker_free();
+        assert_eq!(
+            config.traffic_generator,
+            TrafficGenerator::External,
+            "marker-free is still external mode: the device must stay in external"
+        );
+        assert!(!config.markers_enabled(), "nothing may be sent");
+        // No --pps was given, so the default 20 stays a marker default: it
+        // validates nothing and is never published as a nominal rate.
+        assert!(config.validate().is_ok());
+        assert_eq!(config.resolve_nominal(None), (None, None));
+        assert_eq!(
+            config.resolve_nominal(Some(&status("external", Some(100)))),
+            (None, None),
+            "the device rate describes traffic this run does not drive"
+        );
+    }
+
+    #[test]
+    fn marker_free_still_reports_the_acknowledged_pps() {
+        // `--pps` is what the operator acknowledges, so it keeps its meaning
+        // even though another station supplies the traffic.
+        let config = CollectionConfig {
+            pps: 100,
+            send_markers: false,
+            ..CollectionConfig::default()
+        };
+        assert_eq!(
+            config.resolve_nominal(None),
+            (Some(100.0), Some(NominalPpsSource::Argument)),
+            "an explicit --pps is still the acknowledged nominal rate"
+        );
+        // The device's own rate stays irrelevant: it is not the generator.
+        assert_eq!(
+            config.resolve_nominal(Some(&status("external", Some(20)))),
+            (Some(100.0), Some(NominalPpsSource::Argument))
+        );
+        assert!(config.validate().is_ok());
+    }
+
+    #[test]
+    fn marker_free_needs_no_marker_rate_or_target() {
+        let config = CollectionConfig {
+            pps: 0,
+            esp32_ip: "not-an-ip".to_string(),
+            send_markers: false,
+            ..CollectionConfig::default()
+        };
+        assert!(config.validate().is_ok());
+    }
+
+    #[test]
+    fn marker_free_conflicts_with_internal() {
+        let config = CollectionConfig {
+            traffic_generator: TrafficGenerator::Internal,
+            send_markers: false,
+            ..CollectionConfig::default()
+        };
+        match config.validate() {
+            Err(CollectionError::InvalidConfig(detail)) => {
+                assert!(detail.contains("external"), "detail: {detail}");
+            }
+            other => panic!("expected InvalidConfig, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn marker_free_appends_its_own_suffix() {
+        assert_eq!(
+            marker_free().resolved_output(),
+            PathBuf::from("capture_v8_marker_free.bin")
+        );
+
+        // An explicit --output is honoured verbatim, like the internal suffix.
+        let explicit = CollectionConfig {
+            output_is_default: false,
+            ..marker_free()
+        };
+        assert_eq!(explicit.resolved_output(), PathBuf::from(DEFAULT_OUTPUT));
+
+        let no_extension = CollectionConfig {
+            output: PathBuf::from("capture_v8"),
+            ..marker_free()
+        };
+        assert_eq!(
+            no_extension.resolved_output(),
+            PathBuf::from("capture_v8_marker_free")
+        );
+
+        // The two suffixes never collide, and `_internal` still wins because
+        // internal mode cannot be marker-free.
+        assert_ne!(
+            marker_free().resolved_output(),
+            CollectionConfig {
+                traffic_generator: TrafficGenerator::Internal,
+                ..CollectionConfig::default()
+            }
+            .resolved_output()
+        );
+    }
+
+    #[test]
+    fn marker_free_from_filename_is_the_inverse() {
+        let name = marker_free().resolved_output();
+        assert!(marker_free_from_filename(name.to_str().unwrap()));
+
+        for output in ["capture_v8.bin", "capture_v8", "run.1.bin"] {
+            let config = CollectionConfig {
+                output: PathBuf::from(output),
+                ..marker_free()
+            };
+            assert!(
+                marker_free_from_filename(config.resolved_output().to_str().unwrap()),
+                "{output} should round-trip"
+            );
+        }
+
+        // A plain capture is not known to be marker-free, and the suffix must
+        // be terminal; the `_internal` suffix says nothing about markers.
+        assert!(!marker_free_from_filename("capture_v8.bin"));
+        assert!(!marker_free_from_filename("capture_v8_internal.bin"));
+        assert!(!marker_free_from_filename("marker_free.bin"));
+        assert!(!marker_free_from_filename("capture_marker_free_v8.bin"));
+    }
+
+    #[test]
+    fn marker_free_summary_lines_do_not_claim_this_host_sends() {
+        let summary = CollectionSummary {
+            output: PathBuf::from("capture_v8_marker_free.bin"),
+            bytes_written: 1,
+            duration: Duration::from_secs(1),
+            configured_pps: DEFAULT_PPS,
+            traffic_mode: TrafficGenerator::External,
+            marker_free: true,
+            device_traffic_mode: Some("external".to_string()),
+            nominal_pps: None,
+            nominal_pps_source: None,
+            capabilities: "{}".to_string(),
+        };
+        assert!(
+            summary.device_line().contains("another station"),
+            "line: {}",
+            summary.device_line()
+        );
+        assert!(!summary.device_line().contains("this host"));
+        // No --pps was given: the marker default must not become the nominal.
+        assert!(!summary.rate_line().contains("20 PPS"));
+        assert!(summary.rate_line().contains("no --pps"));
+    }
+
+    #[test]
+    fn marker_free_summary_reports_the_acknowledged_rate() {
+        let summary = CollectionSummary {
+            output: PathBuf::from("capture_v8_marker_free.bin"),
+            bytes_written: 1,
+            duration: Duration::from_secs(1),
+            configured_pps: 100,
+            traffic_mode: TrafficGenerator::External,
+            marker_free: true,
+            device_traffic_mode: Some("external".to_string()),
+            nominal_pps: Some(100.0),
+            nominal_pps_source: Some(NominalPpsSource::Argument),
+            capabilities: "{}".to_string(),
+        };
+        let line = summary.rate_line();
+        assert!(line.contains("100 PPS"), "line: {line}");
+        assert!(line.contains("another station"), "line: {line}");
+        assert!(summary.device_line().contains("another station"));
+    }
+
     // --- D3c: a wrong mode is fatal, at the collection boundary -------------
 
     #[test]
@@ -958,6 +1248,7 @@ mod tests {
             duration: Duration::from_secs(1),
             configured_pps: 20,
             traffic_mode: TrafficGenerator::Internal,
+            marker_free: false,
             device_traffic_mode: Some("ping".to_string()),
             nominal_pps: Some(100.0),
             nominal_pps_source: Some(NominalPpsSource::Device),

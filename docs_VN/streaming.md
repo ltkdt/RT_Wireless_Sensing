@@ -38,7 +38,9 @@ vì vậy trang có sẵn ngay lập tức; bản ghi thô được ghi vào
 | `--ip ADDRESS` | `10.178.22.9` | Địa chỉ IPv4 ESP32 |
 | `--api-port PORT` | `62587` | Cổng API HTTP ESPectre |
 | `--marker-port PORT` | `5555` | Cổng marker UDP |
-| `--pps N` | `20` | Tốc độ marker; cũng là số lượng khe chiếm chỗ |
+| `--pps N` | `20` | Tốc độ marker dự định — tốc độ người vận hành xác nhận, không phải phép đo; cũng là số lượng khe chiếm chỗ. Chỉ xấp xỉ tốc độ thực khi chính máy này gửi marker (chế độ external) |
+| `--internal` | tắt | Không gửi marker: thiết bị tự tạo lưu lượng (đồng thời thêm hậu tố `_internal` vào tên đầu ra mặc định) |
+| `--marker-free` | tắt | Giữ thiết bị ở chế độ external nhưng không gửi marker: trạm khác tạo lưu lượng. `--pps` nếu được truyền vẫn là nhịp độ đã xác nhận (xấp xỉ); không có nó thì lưới chiếm chỗ dùng tốc độ đo được (đồng thời thêm hậu tố `_marker_free`). Xung đột với `--internal` |
 | `--origin URL` | `https://test.espectre.dev` | Tiêu đề HTTP `Origin` |
 | `--output FILE` | `capture_v8.bin` | Tệp ghi thô |
 | `--port PORT` | `8080` | Cổng bảng điều khiển trên `127.0.0.1` |
@@ -82,10 +84,19 @@ Kết quả xuất hiện trong hàng hover dưới dạng **Độ chiếm chỗ
 được tính toán lại khi cửa sổ trực tiếp làm mới và biến mất khi giây đó
 rời khỏi cửa sổ 30 giây.
 
-Số lượng khe đến từ `metadata.nominal_pps` (được đặt thành `--pps` bởi
-mô-đun này), đây là tốc độ được yêu cầu. Thẻ metadata hiển thị nó cạnh
-`metadata.effective_pps`, tốc độ thực tế đo được từ đồng hồ thiết bị; hai giá
-trị khác nhau khi thiết bị không theo kịp `--pps`.
+Số lượng khe đến từ `metadata.nominal_pps`. `--pps` là tốc độ **dự định** mà
+người vận hành xác nhận, không phải phép đo: nó chỉ xấp xỉ tốc độ thực khi chính
+máy này tạo ra lưu lượng (chế độ external, mặc định). Thẻ metadata hiển thị nó
+cạnh `metadata.effective_pps`, tốc độ thực tế đo được từ đồng hồ thiết bị; hai
+giá trị khác nhau khi thiết bị không theo kịp marker.
+
+Không có `--pps`, `nominal_pps` là `null` — số khe khi đó dùng mức hiển thị mặc
+định của dashboard và nói rõ điều đó, thay vì báo mức mặc định 20 PPS của mô-đun
+thu thập như thể đó là tốc độ được yêu cầu. Ở chế độ `--internal`, tốc độ danh
+nghĩa là `csi_target_pps` của thiết bị, `--pps` chỉ là mức dự phòng khi không đọc
+được thiết bị. Với `--marker-free`, `--pps` được truyền vẫn là nhịp độ đã xác nhận
+và điều khiển lưới chiếm chỗ (xấp xỉ, vì trạm khác mới sở hữu các gói); không có nó
+thì lưới dùng tốc độ đo được.
 
 ## API thư viện
 

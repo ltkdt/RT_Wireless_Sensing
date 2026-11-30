@@ -23,12 +23,19 @@ options:
   --ip ADDRESS        ESP32 IPv4 address (default: 10.178.22.9)
   --api-port PORT     ESPectre HTTP API port (default: 62587)
   --marker-port PORT  UDP marker port (default: 5555)
-  --pps N             marker packets per second in external mode (default: 20);
-                      in internal mode this is only the fallback nominal rate
+  --pps N             intended marker packets per second in external mode
+                      (default: 20). It is acknowledged intent, not a
+                      measurement; in internal mode it is only the fallback
+                      nominal rate
   --internal          do not send traffic markers: the device generates its own
                       traffic. Requires the device to be in a generator mode
                       (e.g. ping); use `device --show` to check, `device --mode`
                       to change it. Default output gains an `_internal` suffix.
+  --marker-free       keep the device in external mode but send no markers:
+                      another station (e.g. a second ESP32) generates the
+                      traffic. No nominal rate is declared, so the occupancy
+                      grid uses the measured rate. Default output gains a
+                      `_marker_free` suffix. Conflicts with --internal.
   --origin URL        HTTP Origin header (default: https://test.espectre.dev)
   --output FILE       raw capture file (default: capture_v8.bin)
   --port PORT         dashboard HTTP port on 127.0.0.1 (default: 8080)
@@ -44,8 +51,10 @@ traffic mode:
   Without --internal this binary sends the UDP markers (external mode) and
   needs the device in `traffic_generator_mode: external`.
   With --internal nothing is sent and the device must be generating its own
-  traffic. A device in the wrong mode stops the run with exit code 3 before the
-  dashboard opens. The capture never changes the device's mode.
+  traffic. With --marker-free nothing is sent either, but the device stays in
+  external mode and someone else must supply the traffic. A device in the wrong
+  mode stops the run with exit code 3 before the dashboard opens. The capture
+  never changes the device's mode.
 ";
 
 /// Exit code used when the device is in the wrong traffic mode (D3c).
@@ -121,6 +130,7 @@ where
             "--verbose" => config.collection.verbose = true,
             "--diagnostics" => config.diagnostics = true,
             "--internal" => config.collection.traffic_generator = TrafficGenerator::Internal,
+            "--marker-free" => config.collection.send_markers = false,
             "--ip" => config.collection.esp32_ip = value(&mut args, "--ip")?,
             "--origin" => config.collection.origin = value(&mut args, "--origin")?,
             "--output" => {
@@ -150,13 +160,25 @@ where
         }
     }
 
+    // Both flags mean "send nothing", so a run carrying both was assembled from
+    // leftovers and should say so instead of silently honouring one.
+    if config.collection.traffic_generator == TrafficGenerator::Internal
+        && !config.collection.send_markers
+    {
+        return Err(
+            "--marker-free only applies to external mode, which --internal already replaces; \
+             drop one of them"
+                .to_string(),
+        );
+    }
+
     // `--marker-port` configures a sender that internal mode never creates, so
     // accepting it silently would leave the operator believing a port choice
     // had taken effect.
-    if marker_port_given && config.collection.traffic_generator == TrafficGenerator::Internal {
+    if marker_port_given && !config.collection.markers_enabled() {
         return Err(
             "--marker-port is only used when this binary sends the markers; drop it with \
-             --internal, or drop --internal to send them"
+             --internal or --marker-free, or drop them to send the markers"
                 .to_string(),
         );
     }
@@ -281,6 +303,56 @@ mod tests {
 
         // Still fine where it is actually used.
         assert!(parse(&["--marker-port", "5556"]).is_ok());
+    }
+
+    // --- --marker-free ------------------------------------------------------
+
+    #[test]
+    fn marker_free_stays_external_and_sends_nothing() {
+        let ParsedArgs::Run(config) = parse(&["--marker-free"]).unwrap() else {
+            panic!("expected a run");
+        };
+        assert_eq!(
+            config.collection.traffic_generator,
+            TrafficGenerator::External
+        );
+        assert!(!config.collection.markers_enabled());
+        assert_eq!(
+            config.collection.resolved_output(),
+            std::path::PathBuf::from("capture_v8_marker_free.bin")
+        );
+        // No --pps was given, so nothing declares a rate: the occupancy grid
+        // uses the measurement rather than the 20 PPS marker default.
+        assert_eq!(config.collection.resolve_nominal(None), (None, None));
+
+        // With --pps the acknowledged cadence is still reported.
+        let ParsedArgs::Run(explicit) = parse(&["--marker-free", "--pps", "100"]).unwrap() else {
+            panic!("expected a run");
+        };
+        assert_eq!(
+            explicit.collection.resolve_nominal(None),
+            (
+                Some(100.0),
+                Some(rt_wireless_sensing::collection::NominalPpsSource::Argument)
+            )
+        );
+    }
+
+    #[test]
+    fn marker_free_rejects_the_flags_of_the_sender_it_replaces() {
+        for args in [
+            ["--marker-free", "--marker-port", "5556"],
+            ["--marker-port", "5556", "--marker-free"],
+        ] {
+            let error = parse(&args).expect_err("no sender exists to configure");
+            assert!(error.contains("--marker-port"), "got: {error}");
+        }
+
+        let error = parse(&["--internal", "--marker-free"]).expect_err("one flag too many");
+        assert!(
+            error.contains("--marker-free") && error.contains("--internal"),
+            "got: {error}"
+        );
     }
 
     #[test]

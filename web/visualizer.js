@@ -219,6 +219,14 @@ class CsiVisualizer {
         return meta.traffic_mode || null;
     }
 
+    // True when the capture came from an external run that sent no markers, so
+    // another station generated the traffic. Meaningful only together with an
+    // 'external' traffic mode.
+    isMarkerFree() {
+        const meta = this.data && this.data.metadata;
+        return Boolean(meta && meta.marker_free && meta.traffic_mode === 'external');
+    }
+
     // Nominal packets-per-second used to divide a one-second interval into
     // occupancy slots: the `--pps` argument when present, otherwise the
     // default rate. The measured rate is never used here — it is reported
@@ -327,9 +335,9 @@ class CsiVisualizer {
     }
 
     // The Packet Rate hint, as a pure function of (traffic_mode,
-    // nominal_pps_source). Each combination means something different, and the
-    // whole point of the Traffic row is that the reader must not have to guess
-    // which one they are looking at.
+    // nominal_pps_source, marker_free). Each combination means something
+    // different, and the whole point of the Traffic row is that the reader must
+    // not have to guess which one they are looking at.
     nominalHint(mode, source, nominal, hasArgument) {
         if (mode === null) {
             // Legacy or offline payload with no mode: today's wording, so an
@@ -342,6 +350,14 @@ class CsiVisualizer {
             return source === 'device'
                 ? 'Device target PPS vs measured rate'
                 : '--pps fallback (device rate unavailable)';
+        }
+        if (this.isMarkerFree()) {
+            // Another station generates the traffic, so --pps is only what the
+            // operator acknowledged, not a rate this host drives. Without it,
+            // `nominal` is just the display default dividing the grid.
+            return hasArgument
+                ? 'Acknowledged --pps (another station drives it) vs measured rate'
+                : `Marker-free, no --pps — measured rate vs ${nominal} PPS display grid`;
         }
         return hasArgument
             ? 'Requested --pps vs measured rate'
@@ -363,9 +379,12 @@ class CsiVisualizer {
 
         // Traffic: who produces the packets. This is what makes the two numbers
         // below readable — "100 PPS nominal" means "we drive 100" in external
-        // mode and "the device aims for 100" in internal mode.
+        // mode and "the device aims for 100" in internal mode. A marker-free
+        // external run drives neither: another station supplies the traffic, so
+        // the nominal rate is absent and the measured one is all there is.
         const mode = this.getTrafficMode();
         const source = this.getNominalSource();
+        const markerFree = this.isMarkerFree();
         const modeLabel = mode === 'internal' ? 'Internal' : mode === 'external' ? 'External' : '—';
         setElem('metaTrafficMode', modeLabel);
         const modeEl = document.getElementById('metaTrafficMode');
@@ -373,9 +392,11 @@ class CsiVisualizer {
             modeEl.classList.toggle('metric-pair-default', mode === null);
             modeEl.title = mode === 'internal'
                 ? 'the device generates its own traffic (traffic_generator_mode is not external)'
-                : mode === 'external'
-                    ? 'this host sends the UDP markers; the device sends nothing'
-                    : 'traffic mode unknown — this payload carries no traffic_mode (offline file without the _internal suffix)';
+                : mode === 'external' && markerFree
+                    ? 'external mode, but no markers were sent by this host: another station generates the traffic'
+                    : mode === 'external'
+                        ? 'this host sends the UDP markers; the device sends nothing'
+                        : 'traffic mode unknown — this payload carries no traffic_mode (offline file without the _internal or _marker_free suffix)';
         }
 
         // Packet rate: the nominal cadence next to the rate actually measured

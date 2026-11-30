@@ -32,12 +32,18 @@ Hiển thị thống kê ghi quan trọng cùng với heatmap:
 * **Thời gian bắt đầu**: Bắt đầu tương đối và đồng hồ thiết bị đơn điệu (`device_ticks_us`).
 * **Thời lượng**: Tổng thời gian ghi đã trôi qua tính bằng giây.
 * **Khung đã giải mã**: Tổng số bản ghi CSI hợp lệ ($N$).
+* **Lưu lượng**: ai đã tạo ra các gói, từ `metadata.traffic_mode` và
+  `metadata.marker_free`. `External` hiển thị "máy này gửi marker UDP"; bản ghi
+  external marker-free hiển thị "trạm khác tạo lưu lượng"; chế độ internal hiển
+  thị "thiết bị tự tạo lưu lượng".
 * **Tốc độ gói**: Hai giá trị cạnh nhau.
   * **Nominal** — đối số `--pps` được yêu cầu (`metadata.nominal_pps`). Khi
-    không truyền `--pps` (`nominal_pps` là `null`), thẻ hiển thị tốc độ danh nghĩa
-    mặc định (20 PPS, `collection::DEFAULT_PPS` / `DEFAULT_NOMINAL_PPS` ở lớp
-    web) với kiểu chữ mờ và ghi rõ trong chú thích; không bao giờ trình bày giá
-    trị mặc định như một giá trị được yêu cầu.
+    không truyền `--pps` (`nominal_pps` là `null`) — kể cả bản ghi marker-free
+    không có nhịp độ nào được xác nhận — thẻ hiển thị mức hiển thị
+    mặc định (20 PPS, `DEFAULT_NOMINAL_PPS` trong `web/visualizer.js`) với kiểu
+    chữ mờ và ghi rõ trong chú thích; không bao giờ trình bày giá trị mặc định
+    như một giá trị được yêu cầu. Lưới khe **không** dùng mức này: nó dùng tốc độ
+    đo được (xem [Độ chiếm chỗ](#4-click-to-compute-occupancy)).
   * **Effective** — tốc độ đo được, `(số khung − 1) / thời lượng`, tính từ delta
     đồng hồ thiết bị (`metadata.effective_pps`). Luôn là giá trị đo, không bao
     giờ dùng làm giá trị thay thế cho nominal.
@@ -57,9 +63,10 @@ trong đó `N` là PPS danh định, và báo cáo:
 Kết quả được hiển thị trong hàng hover dưới dạng **Độ chiếm chỗ (nhấp)**, ví dụ
 `87.0% (87/100 @ 24s)`. `N` là tốc độ *danh định*: lệnh phát trực tuyến truyền
 `--pps` (`metadata.nominal_pps`), còn bản ghi giải mã không có `--pps` dùng tốc
-độ danh định mặc định (20 PPS) — không dùng tốc độ đo được, vì giá trị đó được
-báo cáo riêng là effective PPS. Giá trị được tính toán lại trên mỗi lần làm mới
-dữ liệu trực tiếp và biến mất khi giây rời khỏi cửa sổ 30 giây.
+độ đo được từ đồng hồ thiết bị (làm tròn một lần trong Rust) — không bao giờ dùng
+một mức mặc định cứng, vì như vậy là tự đặt ra một nhịp độ không ai khai báo. Tốc
+độ đo được cũng được báo cáo riêng là effective PPS. Giá trị được tính toán lại
+trên mỗi lần làm mới dữ liệu trực tiếp và biến mất khi giây rời khỏi cửa sổ 30 giây.
 
 Đây là phép tính phía trình duyệt trên `timestamps` hiển thị; không có điểm cuối bổ sung nào liên quan.
 
@@ -178,10 +185,10 @@ báo là `ambiguous` thay vì đoán.
 
 #### `--pps` cho tệp ngoại tuyến
 
-Không có `--pps`, `metadata.nominal_pps` là `null` và lưới khe dùng tốc độ danh
-định mặc định (20 PPS), nên bản ghi thu nhanh hơn 20 PPS sẽ báo nhiều hơn một
-phép đo mỗi khe. Hãy truyền tốc độ lúc thu để lưới, đầu ra độ chiếm chỗ và các
-khe chẩn đoán có đúng kích thước dự kiến:
+Không có `--pps`, `metadata.nominal_pps` là `null` và lưới khe dùng tốc độ đo
+được, nên một bản ghi thu nhanh hơn mức hiển thị mặc định 20 PPS của trình duyệt
+vẫn được chia theo đúng nhịp thực của nó. Hãy truyền tốc độ lúc thu để lưới, đầu
+ra độ chiếm chỗ và các khe chẩn đoán có đúng kích thước dự kiến:
 
 ```bash
 cargo run --bin visualize -- capture_v8.bin --pps 100
@@ -301,7 +308,7 @@ cargo run --bin visualize -- capture_v8_internal.bin --pps 100 --duration 5
 | `FILE` | Tệp ghi thô được viết bởi `collect` (mặc định: `capture_v8.bin`) |
 | `-o, --output FILE` | Đường dẫn đích cho bảng điều khiển HTML độc lập (mặc định: `<stem>_heatmap.html`) |
 | `--json FILE` | Đường dẫn xuất dữ liệu hiển thị JSON |
-| `--pps PPS` | Tốc độ gói danh định, hiển thị là **Nominal** trên UI, dùng cho lưới khe chẩn đoán/độ chiếm chỗ và lưới DSP. Không truyền thì `metadata.nominal_pps` là `null`, UI hiển thị tốc độ danh định mặc định (20 PPS), và lưới DSP dùng tốc độ đo được |
+| `--pps PPS` | Tốc độ gói danh định, hiển thị là **Nominal** trên UI, dùng cho lưới khe chẩn đoán/độ chiếm chỗ và lưới DSP. Đây là tốc độ dự định, không phải phép đo. Không truyền thì `metadata.nominal_pps` là `null`, UI hiển thị mức hiển thị mặc định 20 PPS với kiểu chữ mờ, và lưới khe/DSP dùng tốc độ đo được |
 | `--duration DUR` | Khoảng của lần chạy được yêu cầu, viết dạng `5`, `5s`, `500ms` hoặc `1m`. Nó đặt `total_slots = round(khoảng × slots/s)`, nên `--duration 5 --pps 100` báo 500 khe dù phần ghi có vượt hạn chót. Không truyền thì dùng khoảng đã ghi. Tệp capture không bao giờ bị cắt: bản ghi sau khoảng vẫn ở trong payload và được đếm vào `records_past_span` |
 | `--no-dsp` | Bỏ qua DSP view tính sẵn để giữ payload nhỏ; công tắc DSP vẫn ẩn |
 | `--dsp-interp M` | Phương pháp nội suy khi tái lấy mẫu: `nearest`, `linear` hoặc `cubic` (mặc định: `cubic`) |
@@ -452,6 +459,7 @@ cargo run --bin streaming -- --ip 10.178.22.9 --output capture_v8.bin --pps 100 
 ```
 
 Trường metadata `nominal_pps` là số lượng khe được sử dụng bởi đầu ra độ chiếm
-chỗ. Mô-đun phát trực tuyến đặt nó thành `--pps` được cấu hình; bản ghi giải mã
-không có `--pps` để nó là `null` và UI hiển thị tốc độ danh định mặc định
-(20 PPS) cạnh `effective_pps` đo được.
+chỗ. Mô-đun phát trực tuyến đặt nó thành `--pps` được cấu hình (hoặc, với
+`--internal`, thành `csi_target_pps` của thiết bị); nếu không có cả hai, nó vẫn là
+`null` và lưới khe dùng `effective_pps` đo được, trong khi UI hiển thị mức mặc
+định 20 PPS với kiểu chữ mờ bên cạnh.

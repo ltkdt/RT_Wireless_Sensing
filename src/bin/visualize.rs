@@ -11,7 +11,9 @@
 
 use std::{env, path::PathBuf, process::ExitCode, time::Duration};
 
-use rt_wireless_sensing::collection::{NominalPpsSource, traffic_mode_from_filename};
+use rt_wireless_sensing::collection::{
+    NominalPpsSource, marker_free_from_filename, traffic_mode_from_filename,
+};
 use rt_wireless_sensing::dsp::{InterpMethod, NormScheme};
 use rt_wireless_sensing::visualization::{
     DspOptions, VisualizationData, VisualizationOptions, serve_dashboard,
@@ -110,6 +112,7 @@ async fn main() -> ExitCode {
             nominal_pps: options.pps,
             nominal_pps_source: offline_nominal_source(options.pps),
             traffic_mode: traffic_mode_from_filename(source_name.unwrap_or_default()),
+            marker_free: marker_free_from_filename(source_name.unwrap_or_default()),
             capture_end: true,
             diagnostics: true,
             dsp: options.dsp,
@@ -501,6 +504,7 @@ mod tests {
                 nominal_pps: Some(100.0),
                 nominal_pps_source: Some(NominalPpsSource::Argument),
                 traffic_mode: None,
+                marker_free: false,
                 capture_end: true,
                 diagnostics: true,
                 dsp: None,

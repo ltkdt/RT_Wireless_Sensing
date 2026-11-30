@@ -38,7 +38,9 @@ so the page is available immediately; the raw capture is written to
 | `--ip ADDRESS` | `10.178.22.9` | ESP32 IPv4 address |
 | `--api-port PORT` | `62587` | ESPectre HTTP API port |
 | `--marker-port PORT` | `5555` | UDP marker port |
-| `--pps N` | `20` | Marker rate; also the occupancy slot count |
+| `--pps N` | `20` | Intended marker rate — the rate the operator acknowledges, not a measurement; also the occupancy slot count. Approximates the effective rate only when this host sends the markers (external mode) |
+| `--internal` | off | Do not send markers: the device generates its own traffic (also adds an `_internal` suffix to the default output) |
+| `--marker-free` | off | Keep the device in external mode but send no markers: another station generates the traffic. `--pps`, if given, stays the acknowledged cadence (approximate); without it the occupancy grid uses the measured rate (also adds a `_marker_free` suffix). Conflicts with `--internal` |
 | `--origin URL` | `https://test.espectre.dev` | HTTP `Origin` header |
 | `--output FILE` | `capture_v8.bin` | Raw capture file |
 | `--port PORT` | `8080` | Dashboard port on `127.0.0.1` |
@@ -85,10 +87,20 @@ The result appears in the hover row as **Occupancy (click)**. It is
 recomputed when the live window refreshes and disappears once that second
 leaves the 30 s window.
 
-The slot count comes from `metadata.nominal_pps` (set to `--pps` by this
-module), which is the requested rate. The metadata card shows it next to
-`metadata.effective_pps`, the rate actually measured from the device clock;
-the two differ whenever the device cannot keep up with `--pps`.
+The slot count comes from `metadata.nominal_pps`. `--pps` is the **intended**
+rate the operator acknowledges, not a measurement: it approximates the effective
+rate only when this host generates the traffic (external mode, the default). The
+metadata card shows it next to `metadata.effective_pps`, the rate actually
+measured from the device clock; the two differ whenever the device cannot keep up
+with the markers.
+
+Without `--pps`, `nominal_pps` is `null` — the slot count then falls back to the
+dashboard's display default and says so, rather than reporting the collection
+module's 20 PPS marker default as a requested rate. In `--internal` mode the
+nominal rate is the device's `csi_target_pps`, with `--pps` only as the fallback
+when the device cannot be read. With `--marker-free`, an explicit `--pps` is
+still the acknowledged cadence and drives the occupancy grid (approximate, since
+another station owns the packets); without it the grid uses the measured rate.
 
 ## Library API
 

@@ -128,7 +128,7 @@ impl StreamingConfig {
         }
         if self.collection.markers_enabled() && self.collection.pps == 0 {
             return Err(StreamingError::InvalidConfig(
-                "pps must be greater than zero".to_string(),
+                "pps must be greater than zero when this run sends the markers".to_string(),
             ));
         }
         Ok(())
@@ -449,6 +449,7 @@ struct LiveAccumulator {
     nominal_pps: Option<f64>,
     nominal_pps_source: Option<NominalPpsSource>,
     traffic_mode: TrafficGenerator,
+    marker_free: bool,
     window_us: u64,
     warmup: Duration,
     started: Instant,
@@ -482,6 +483,7 @@ impl LiveAccumulator {
             nominal_pps,
             nominal_pps_source,
             traffic_mode,
+            marker_free: !config.collection.send_markers,
             window_us,
             warmup: config.warmup,
             started,
@@ -538,6 +540,7 @@ impl LiveAccumulator {
                 nominal_pps: self.nominal_pps,
                 nominal_pps_source: self.nominal_pps_source,
                 traffic_mode: Some(self.traffic_mode),
+                marker_free: self.marker_free,
                 capture_end: false,
                 diagnostics: self.diagnostics,
                 // DSP is never computed while streaming: the analysis only
@@ -662,17 +665,19 @@ mod tests {
             "an external run with no marker rate would send nothing"
         );
 
-        let internal = StreamingConfig {
+        // Marker-free runs send nothing either: the other station owns the
+        // cadence, so pps is neither required nor a declared rate.
+        let marker_free = StreamingConfig {
             collection: CollectionConfig {
                 pps: 0,
-                traffic_generator: TrafficGenerator::Internal,
+                send_markers: false,
                 ..CollectionConfig::default()
             },
             ..StreamingConfig::default()
         };
         assert!(
-            internal.validate().is_ok(),
-            "an internal run takes its rate from the device, so pps may be unset"
+            marker_free.validate().is_ok(),
+            "a marker-free run sends no markers, so pps may be unset"
         );
     }
 
