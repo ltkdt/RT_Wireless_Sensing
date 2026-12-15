@@ -3,10 +3,11 @@
 Source: [`src/collection.rs`](../src/collection.rs) · Standalone binary:
 [`src/bin/collect.rs`](../src/bin/collect.rs)
 
-This module talks to an ESP32 running the
-[ESPectre](https://github.com/francescopace/espectre) firmware and records the
-raw CSI byte stream. It does not parse the bytes; that is the
-[decoder](decoder.md)'s job.
+This module talks to an ESP32 running this project's custom firmware (separate
+from [ESPectre](https://github.com/francescopace/espectre) while reusing its
+`/espectre/v1/csi` streaming endpoint and transport framing) and records the raw
+CSI byte stream. It does not parse the bytes; that is the [decoder](decoder.md)'s
+job.
 
 ## What one collection run does
 

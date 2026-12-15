@@ -1,15 +1,20 @@
-//! Decoder for the ESPectre V8 raw CSI stream.
+//! Decoder for the raw CSI V9 stream (with legacy V8 compatibility).
 //!
-//! ESPectre's `/espectre/v1/csi` endpoint writes a sequence of framed records.
-//! One frame on the wire is:
+//! The `/espectre/v1/csi` endpoint writes a sequence of framed records. One V9
+//! frame on the wire is:
 //!
 //! ```text
 //! offset 0                     60                        60 + header_len
 //! ┌────────────────────────────┬──────────────────────────┬─────────────────┐
-//! │ HTTP frame prefix (60 B)   │ CSI record header        │ CSI I/Q payload │
-//! │ RawCsiHttpFramePrefix      │ RawCsiRecordHeaderV8     │ csi_len_bytes   │
+//! │ HTTP frame prefix (60 B)   │ CSI record header (58 B) │ CSI I/Q payload │
+//! │ RawCsiHttpFramePrefix      │ RawCsiRecordHeaderV9     │ csi_len_bytes   │
 //! └────────────────────────────┴──────────────────────────┴─────────────────┘
 //! ```
+//!
+//! Legacy V8 streams (64-byte `RawCsiRecordHeaderV8`) are also accepted so
+//! existing V8 captures and fixtures remain decodable without switching
+//! branches; V8 records populate `agc_gain = 0`, `fft_gain = 0`, and report
+//! [`CsiHeader::gain_valid`] as `false`.
 //!
 //! The 60-byte prefix is transport/session framing, **not** a CSI header. The
 //! length rules are:
@@ -18,11 +23,12 @@
 //! * `prefix.record_len` is the size of the record header plus payload.
 //! * therefore `frame_len = prefix.header_len + prefix.record_len`.
 //!
-//! The parser below mirrors ESPectre's reference implementation:
+//! The parser below enforces the same framing and counter invariants as the
+//! firmware's stream writer:
 //!
-//! * `_consume_raw_frames()` in `tools/lib/csi_io.py` for the envelope and the
-//!   cross-checks between prefix and record counters.
-//! * `parse_csi_record()` for the record header and payload.
+//! * 60-byte transport envelope validation and prefix↔record counter
+//!   cross-checks.
+//! * V9 (and legacy V8) record header and payload validation.
 //!
 //! It uses explicit little-endian reads instead of casting the byte slice into
 //! a Rust struct, because Rust's layout and padding are not a reliable
@@ -38,7 +44,8 @@
 use std::fmt;
 
 use crate::csi_header::{
-    CSI_HEADER_LEN, CsiHeader, MAX_PAYLOAD_BYTES, RAW_CSI_RECORD_MAGIC, RAW_CSI_RECORD_VERSION_V8,
+    CSI_HEADER_LEN_V8, CSI_HEADER_LEN_V9, CsiHeader, MAX_PAYLOAD_BYTES, RAW_CSI_RECORD_MAGIC,
+    RAW_CSI_RECORD_VERSION_V8, RAW_CSI_RECORD_VERSION_V9,
 };
 
 /// Size of the HTTP frame prefix in bytes (`RawCsiHttpFramePrefix`).
@@ -56,11 +63,26 @@ pub const RAW_CSI_RESPONSE_MAGIC: u32 = 0x5250_5345;
 /// Length of `prefix.session_id`.
 pub const SESSION_ID_LEN: usize = 16;
 
-/// Largest `prefix.record_len` the format allows.
+/// Largest `prefix.record_len` allowed for legacy V8 records (`64 + 512`).
+pub const MAX_RECORD_BYTES_V8: u16 = CSI_HEADER_LEN_V8 as u16 + MAX_PAYLOAD_BYTES;
+
+/// Largest `prefix.record_len` allowed for V9 records (`58 + 512`).
+pub const MAX_RECORD_BYTES_V9: u16 = CSI_HEADER_LEN_V9 as u16 + MAX_PAYLOAD_BYTES;
+
+/// Largest `prefix.record_len` the current (V9) format allows.
 ///
-/// `record_len` covers the record header plus the payload; the record header is
-/// at least 64 bytes and the payload is capped at 512 bytes.
-pub const MAX_RECORD_BYTES: u16 = CSI_HEADER_LEN as u16 + MAX_PAYLOAD_BYTES;
+/// `record_len` covers the record header plus the payload; the V9 record header
+/// is 58 bytes and the payload is capped at 512 bytes.
+pub const MAX_RECORD_BYTES: u16 = MAX_RECORD_BYTES_V9;
+
+/// Maximum `prefix.record_len` for a supported record version.
+fn max_record_bytes_for(record_version: u8) -> Option<u16> {
+    match record_version {
+        RAW_CSI_RECORD_VERSION_V9 => Some(MAX_RECORD_BYTES_V9),
+        RAW_CSI_RECORD_VERSION_V8 => Some(MAX_RECORD_BYTES_V8),
+        _ => None,
+    }
+}
 
 /// The 60-byte transport prefix that precedes every CSI record.
 ///
@@ -72,8 +94,8 @@ pub struct HttpFrameHeader {
     pub magic: u32,
     /// Stream framing version; must be [`RAW_CSI_PROTOCOL_VERSION`].
     pub version: u8,
-    /// Version of the record that follows; must be
-    /// [`RAW_CSI_RECORD_VERSION_V8`].
+    /// Version of the record that follows: [`RAW_CSI_RECORD_VERSION_V9`] (or
+    /// legacy [`RAW_CSI_RECORD_VERSION_V8`]).
     pub record_version: u8,
     /// Size of this prefix; must be [`HTTP_FRAME_PREFIX_LEN_U16`].
     pub header_len: u16,
@@ -148,7 +170,7 @@ impl HttpFrameHeader {
     }
 }
 
-/// One decoded V8 CSI record: transport metadata, CSI metadata, raw I/Q.
+/// One decoded CSI record (V9 or legacy V8): transport metadata, CSI metadata, raw I/Q.
 ///
 /// The raw payload is preserved exactly as it arrived. Derived values
 /// (complex, amplitude, phase) are computed on demand so that decoding never
@@ -204,14 +226,24 @@ impl CsiPacket {
         self.csi.valid_wifi_rx_ts_us()
     }
 
-    /// Receive-start timestamp, or `None` when the flag says it is invalid.
-    pub fn valid_wifi_rx_start_ts_ns(&self) -> Option<u64> {
-        self.csi.valid_wifi_rx_start_ts_ns()
-    }
-
     /// Noise floor, or `None` for the device's `-128` sentinel.
     pub fn valid_noise_floor_dbm(&self) -> Option<i8> {
         self.csi.valid_noise_floor_dbm()
+    }
+
+    /// AGC gain index, or `None` when `RAW_CSI_FLAG_GAIN_VALID` is clear (or on V8).
+    pub fn valid_agc_gain(&self) -> Option<u8> {
+        self.csi.valid_agc_gain()
+    }
+
+    /// FFT gain, or `None` when `RAW_CSI_FLAG_GAIN_VALID` is clear (or on V8).
+    pub fn valid_fft_gain(&self) -> Option<i8> {
+        self.csi.valid_fft_gain()
+    }
+
+    /// Receiver `(agc_gain, fft_gain)` pair, or `None` when gain reporting is unavailable.
+    pub fn valid_gain(&self) -> Option<(u8, i8)> {
+        self.csi.valid_gain()
     }
 }
 
@@ -247,7 +279,7 @@ pub enum DecodeError {
         /// Value that was found.
         found: u8,
     },
-    /// The envelope announced a record version other than 8.
+    /// The envelope or record announced an unsupported or mismatched record version.
     UnsupportedRecordVersion {
         /// Absolute offset of the record-version byte.
         offset: u64,
@@ -331,7 +363,8 @@ pub enum DecodeError {
         /// Value that was found.
         found: u16,
     },
-    /// The record header declared fewer than 64 bytes.
+    /// The record header declared fewer than the minimum size for its version
+    /// (58 bytes for V9, 64 bytes for V8).
     RecordHeaderTooShort {
         /// Absolute offset of the record header length.
         offset: u64,
@@ -615,17 +648,17 @@ impl<'a> LeReader<'a> {
     }
 }
 
-/// Incremental decoder for a sequence of ESPectre V8 frames.
+/// Incremental decoder for a sequence of raw CSI V9 (or legacy V8) frames.
 ///
 /// Feed raw bytes with [`FrameStreamDecoder::push`], then call
 /// [`FrameStreamDecoder::next_frame`] until it returns `Ok(None)`. That
 /// `None` means either "no bytes yet" or "a frame is split and more input is
 /// needed"; both are normal for a socket or chunked file read.
 ///
-/// The decoder keeps session and counter state so it can enforce the same
-/// invariants as ESPectre's reference receiver. It never searches for a magic
-/// number to resynchronize: a corrupt frame is reported and parsing stops, which
-/// prevents silently decoding garbage.
+/// The decoder keeps session, record-version, and counter state so it can
+/// enforce strict framing invariants. It never searches for a magic number to
+/// resynchronize: a corrupt frame is reported and parsing stops, which prevents
+/// silently decoding garbage.
 #[derive(Debug)]
 pub struct FrameStreamDecoder {
     /// Unconsumed bytes. A frame may be split across several `push` calls.
@@ -634,6 +667,8 @@ pub struct FrameStreamDecoder {
     base_offset: u64,
     /// Session id learned from the first frame.
     session_id: Option<[u8; SESSION_ID_LEN]>,
+    /// Record version learned from the first frame (`9` or legacy `8`).
+    record_version: Option<u8>,
     /// Last accepted `stream_sequence` (`None` before the first frame).
     previous_stream_sequence: Option<u64>,
     /// Last accepted `fresh_record_total` (`None` before the first frame).
@@ -665,6 +700,7 @@ impl FrameStreamDecoder {
             buffer: Vec::with_capacity(capacity),
             base_offset: 0,
             session_id: None,
+            record_version: None,
             previous_stream_sequence: None,
             previous_fresh_record_total: None,
             previous_raw_drop_total: 0,
@@ -738,7 +774,15 @@ impl FrameStreamDecoder {
                 found: prefix.version,
             });
         }
-        if prefix.record_version != RAW_CSI_RECORD_VERSION_V8 {
+        let Some(max_record_bytes) = max_record_bytes_for(prefix.record_version) else {
+            return Err(DecodeError::UnsupportedRecordVersion {
+                offset: base + 5,
+                found: prefix.record_version,
+            });
+        };
+        if let Some(expected_version) = self.record_version
+            && prefix.record_version != expected_version
+        {
             return Err(DecodeError::UnsupportedRecordVersion {
                 offset: base + 5,
                 found: prefix.record_version,
@@ -793,11 +837,11 @@ impl FrameStreamDecoder {
             });
         }
 
-        if prefix.record_len == 0 || prefix.record_len > MAX_RECORD_BYTES {
+        if prefix.record_len == 0 || prefix.record_len > max_record_bytes {
             return Err(DecodeError::RecordLengthOutOfRange {
                 offset: base + 32,
                 found: prefix.record_len,
-                maximum: MAX_RECORD_BYTES,
+                maximum: max_record_bytes,
             });
         }
 
@@ -837,6 +881,9 @@ impl FrameStreamDecoder {
     fn commit(&mut self, prefix: &HttpFrameHeader, frame_len: usize) {
         if self.session_id.is_none() {
             self.session_id = Some(prefix.session_id);
+        }
+        if self.record_version.is_none() {
+            self.record_version = Some(prefix.record_version);
         }
         self.previous_stream_sequence = Some(prefix.stream_sequence);
         self.previous_fresh_record_total = Some(prefix.fresh_record_total);
@@ -889,6 +936,11 @@ impl FrameStreamDecoder {
         self.session_id
     }
 
+    /// Record version learned from the first decoded frame (`9` or legacy `8`), if any.
+    pub fn record_version(&self) -> Option<u8> {
+        self.record_version
+    }
+
     /// Number of frames decoded so far.
     pub fn frames_decoded(&self) -> u64 {
         self.frames_decoded
@@ -905,14 +957,11 @@ impl FrameStreamDecoder {
     }
 }
 
-/// Parse the 64-byte record header and payload out of one complete frame.
+/// Parse a V9 (58-byte) or legacy V8 (64-byte) record header and payload out
+/// of one complete frame.
 ///
 /// `frame` must start at the HTTP prefix and be exactly `prefix.frame_len()`
 /// bytes long; [`FrameStreamDecoder::next_frame`] guarantees both.
-///
-/// The checks and their order follow `parse_csi_record()` in
-/// `tools/lib/csi_io.py`. In addition, the record size must equal the size the
-/// envelope declared, which the reference receiver enforces separately.
 fn parse_record(
     frame: &[u8],
     frame_base: u64,
@@ -922,10 +971,42 @@ fn parse_record(
     let record_base = frame_base + HTTP_FRAME_PREFIX_LEN as u64;
     let mut r = LeReader::new(&frame[HTTP_FRAME_PREFIX_LEN..], record_base);
 
-    // Field order must match `<HBBBBIHHQQIQBbbQIIBBB` exactly.
+    // Bytes 0..34 are identical between V8 and V9.
     let magic = r.u16("CSI record magic")?;
     let version = r.u8("CSI record version")?;
     let header_len = r.u8("CSI record header length")?;
+
+    if magic != RAW_CSI_RECORD_MAGIC {
+        return Err(DecodeError::BadRecordMagic {
+            offset: record_base,
+            found: magic,
+        });
+    }
+    if version != prefix.record_version {
+        return Err(DecodeError::UnsupportedRecordVersion {
+            offset: record_base + 2,
+            found: version,
+        });
+    }
+
+    let min_header_len = match version {
+        RAW_CSI_RECORD_VERSION_V9 => CSI_HEADER_LEN_V9,
+        RAW_CSI_RECORD_VERSION_V8 => CSI_HEADER_LEN_V8,
+        _ => {
+            return Err(DecodeError::UnsupportedRecordVersion {
+                offset: record_base + 2,
+                found: version,
+            });
+        }
+    };
+    if header_len < min_header_len {
+        return Err(DecodeError::RecordHeaderTooShort {
+            offset: record_base + 3,
+            found: header_len,
+            minimum: min_header_len,
+        });
+    }
+
     let chip_code = r.u8("CSI record chip code")?;
     let flags = r.u8("CSI record flags")?;
     let seq_num = r.u32("CSI record sequence")?;
@@ -934,37 +1015,85 @@ fn parse_record(
     let device_id = r.u64("CSI record device id")?;
     let device_ticks_us = r.u64("CSI record device ticks")?;
     let wifi_rx_ts_us = r.u32("CSI record Wi-Fi RX timestamp")?;
-    let wifi_rx_start_ts_ns = r.u64("CSI record Wi-Fi RX start timestamp")?;
-    let channel = r.u8("CSI record channel")?;
-    let rssi_dbm = r.i8("CSI record RSSI")?;
-    let noise_floor_dbm = r.i8("CSI record noise floor")?;
-    let transport_counter = r.u64("CSI record transport counter")?;
-    let fresh_counter = r.u32("CSI record fresh counter")?;
-    let request_counter = r.u32("CSI record request counter")?;
-    let phy_mode_code = r.u8("CSI record PHY mode")?;
-    let ltf_type_code = r.u8("CSI record LTF type")?;
-    let channel_width_code = r.u8("CSI record channel width")?;
 
-    // --- Record-local validation (mirrors parse_csi_record) ----------------
-    if magic != RAW_CSI_RECORD_MAGIC {
-        return Err(DecodeError::BadRecordMagic {
-            offset: record_base,
-            found: magic,
-        });
-    }
-    if version != RAW_CSI_RECORD_VERSION_V8 {
-        return Err(DecodeError::UnsupportedRecordVersion {
-            offset: record_base + 2,
-            found: version,
-        });
-    }
-    if header_len < CSI_HEADER_LEN {
-        return Err(DecodeError::RecordHeaderTooShort {
-            offset: record_base + 3,
-            found: header_len,
-            minimum: CSI_HEADER_LEN,
-        });
-    }
+    // Bytes 34..header_len diverge between V9 and legacy V8:
+    // - V9 (<HBBBBIHHQQIBbbBbQIIBBB>, 58 B): channel, rssi, noise_floor,
+    //   agc_gain (37), fft_gain (38), counters at 39/47/51, PHY trio at 55..58.
+    // - V8 (<HBBBBIHHQQIQBbbQIIBBB>, 64 B): unused wifi_rx_start_ts_ns (34..42),
+    //   channel, rssi, noise_floor, counters at 45/53/57, PHY trio at 61..64.
+    let (
+        channel,
+        rssi_dbm,
+        noise_floor_dbm,
+        agc_gain,
+        fft_gain,
+        transport_counter,
+        fresh_counter,
+        request_counter,
+        phy_mode_code,
+        ltf_type_code,
+        channel_width_code,
+        transport_offset,
+        fresh_offset,
+        request_offset,
+    ) = if version == RAW_CSI_RECORD_VERSION_V9 {
+        let channel = r.u8("CSI record channel")?;
+        let rssi_dbm = r.i8("CSI record RSSI")?;
+        let noise_floor_dbm = r.i8("CSI record noise floor")?;
+        let agc_gain = r.u8("CSI record AGC gain")?;
+        let fft_gain = r.i8("CSI record FFT gain")?;
+        let transport_counter = r.u64("CSI record transport counter")?;
+        let fresh_counter = r.u32("CSI record fresh counter")?;
+        let request_counter = r.u32("CSI record request counter")?;
+        let phy_mode_code = r.u8("CSI record PHY mode")?;
+        let ltf_type_code = r.u8("CSI record LTF type")?;
+        let channel_width_code = r.u8("CSI record channel width")?;
+        (
+            channel,
+            rssi_dbm,
+            noise_floor_dbm,
+            agc_gain,
+            fft_gain,
+            transport_counter,
+            fresh_counter,
+            request_counter,
+            phy_mode_code,
+            ltf_type_code,
+            channel_width_code,
+            39u64,
+            47u64,
+            51u64,
+        )
+    } else {
+        let _wifi_rx_start_ts_ns = r.u64("CSI record Wi-Fi RX start timestamp")?;
+        let channel = r.u8("CSI record channel")?;
+        let rssi_dbm = r.i8("CSI record RSSI")?;
+        let noise_floor_dbm = r.i8("CSI record noise floor")?;
+        let transport_counter = r.u64("CSI record transport counter")?;
+        let fresh_counter = r.u32("CSI record fresh counter")?;
+        let request_counter = r.u32("CSI record request counter")?;
+        let phy_mode_code = r.u8("CSI record PHY mode")?;
+        let ltf_type_code = r.u8("CSI record LTF type")?;
+        let channel_width_code = r.u8("CSI record channel width")?;
+        (
+            channel,
+            rssi_dbm,
+            noise_floor_dbm,
+            0u8,
+            0i8,
+            transport_counter,
+            fresh_counter,
+            request_counter,
+            phy_mode_code,
+            ltf_type_code,
+            channel_width_code,
+            45u64,
+            53u64,
+            57u64,
+        )
+    };
+
+    // --- Record-local validation ------------------------------------------
     if csi_len_bytes == 0 {
         return Err(DecodeError::ZeroPayloadLength {
             offset: record_base + 12,
@@ -986,8 +1115,7 @@ fn parse_record(
         });
     }
 
-    // The envelope's record_len must account for exactly this record. This is
-    // the "next_offset == len(frame)" check in the reference receiver.
+    // The envelope's record_len must account for exactly this record.
     let declared_record_len = u32::from(header_len) + u32::from(csi_len_bytes);
     if u32::from(prefix.record_len) != declared_record_len {
         return Err(DecodeError::RecordLengthMismatch {
@@ -1012,7 +1140,7 @@ fn parse_record(
     }
     if request_counter != saturated_stream_sequence {
         return Err(DecodeError::CounterMismatch {
-            offset: record_base + 57,
+            offset: record_base + request_offset,
             field: "request_counter",
             expected: u64::from(saturated_stream_sequence),
             found: u64::from(request_counter),
@@ -1021,7 +1149,7 @@ fn parse_record(
     let saturated_fresh_total = prefix.fresh_record_total.min(u64::from(u32::MAX)) as u32;
     if fresh_counter != saturated_fresh_total {
         return Err(DecodeError::CounterMismatch {
-            offset: record_base + 53,
+            offset: record_base + fresh_offset,
             field: "fresh_counter",
             expected: u64::from(saturated_fresh_total),
             found: u64::from(fresh_counter),
@@ -1029,7 +1157,7 @@ fn parse_record(
     }
     if transport_counter != prefix.raw_send_backpressure_total {
         return Err(DecodeError::CounterMismatch {
-            offset: record_base + 45,
+            offset: record_base + transport_offset,
             field: "transport_counter",
             expected: prefix.raw_send_backpressure_total,
             found: transport_counter,
@@ -1040,7 +1168,7 @@ fn parse_record(
     // A future record version may extend the header; honour `header_len` so the
     // payload still starts at the declared place.
     r.skip(
-        usize::from(header_len) - usize::from(CSI_HEADER_LEN),
+        usize::from(header_len) - usize::from(min_header_len),
         "CSI record header extension",
     )?;
     let payload = r.take(usize::from(csi_len_bytes), "CSI payload")?;
@@ -1061,10 +1189,11 @@ fn parse_record(
         device_id,
         device_ticks_us,
         wifi_rx_ts_us,
-        wifi_rx_start_ts_ns,
         channel,
         rssi_dbm,
         noise_floor_dbm,
+        agc_gain,
+        fft_gain,
         transport_counter,
         fresh_counter,
         request_counter,
@@ -1079,7 +1208,10 @@ fn parse_record(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::csi_header::{RAW_CSI_FLAG_FRESH, RAW_CSI_FLAG_WIFI_RX_TS_VALID};
+    use crate::csi_header::{
+        CSI_HEADER_LEN, RAW_CSI_FLAG_FRESH, RAW_CSI_FLAG_GAIN_VALID,
+        RAW_CSI_FLAG_WIFI_RX_TS_VALID,
+    };
 
     /// Session id used by the synthetic frames.
     const SESSION: [u8; SESSION_ID_LEN] = [0x11; SESSION_ID_LEN];
@@ -1099,8 +1231,9 @@ mod tests {
         buf[offset..offset + 8].copy_from_slice(&value.to_le_bytes());
     }
 
-    /// Build a 60-byte prefix with the given counters.
-    fn build_prefix(
+    /// Build a 60-byte prefix for a given record version and counters.
+    fn build_prefix_with_version(
+        record_version: u8,
         stream_sequence: u64,
         fresh_record_total: u64,
         record_len: u16,
@@ -1111,7 +1244,7 @@ mod tests {
         let mut out = Vec::with_capacity(HTTP_FRAME_PREFIX_LEN);
         out.extend_from_slice(&RAW_CSI_RESPONSE_MAGIC.to_le_bytes());
         out.push(RAW_CSI_PROTOCOL_VERSION);
-        out.push(RAW_CSI_RECORD_VERSION_V8);
+        out.push(record_version);
         out.extend_from_slice(&HTTP_FRAME_PREFIX_LEN_U16.to_le_bytes());
         out.extend_from_slice(&session_id);
         out.extend_from_slice(&stream_sequence.to_le_bytes());
@@ -1124,14 +1257,85 @@ mod tests {
         out
     }
 
-    /// Build a 64-byte record header plus payload with self-consistent fields.
-    fn build_record(seq_num: u32, payload: &[i8]) -> Vec<u8> {
+    /// Build a 60-byte V9 prefix with the given counters.
+    fn build_prefix(
+        stream_sequence: u64,
+        fresh_record_total: u64,
+        record_len: u16,
+        raw_drop_total: u64,
+        backpressure_total: u64,
+        session_id: [u8; SESSION_ID_LEN],
+    ) -> Vec<u8> {
+        build_prefix_with_version(
+            RAW_CSI_RECORD_VERSION_V9,
+            stream_sequence,
+            fresh_record_total,
+            record_len,
+            raw_drop_total,
+            backpressure_total,
+            session_id,
+        )
+    }
+
+    /// Build a 58-byte V9 record header plus payload with self-consistent fields.
+    fn build_record_v9(
+        seq_num: u32,
+        flags: u8,
+        agc_gain: u8,
+        fft_gain: i8,
+        payload: &[i8],
+    ) -> Vec<u8> {
         let num_sc = (payload.len() / 2) as u16;
         let csi_len = payload.len() as u16;
-        let mut out = Vec::with_capacity(usize::from(CSI_HEADER_LEN) + payload.len());
+        let mut out = Vec::with_capacity(usize::from(CSI_HEADER_LEN_V9) + payload.len());
+        out.extend_from_slice(&RAW_CSI_RECORD_MAGIC.to_le_bytes());
+        out.push(RAW_CSI_RECORD_VERSION_V9);
+        out.push(CSI_HEADER_LEN_V9);
+        out.push(5); // chip: C5
+        out.push(flags);
+        out.extend_from_slice(&seq_num.to_le_bytes());
+        out.extend_from_slice(&num_sc.to_le_bytes());
+        out.extend_from_slice(&csi_len.to_le_bytes());
+        out.extend_from_slice(&0xb78d_3a15_354a_d161u64.to_le_bytes());
+        out.extend_from_slice(&1_000_000u64.to_le_bytes());
+        out.extend_from_slice(&999_000u32.to_le_bytes());
+        out.push(149);
+        out.push((-35i8) as u8);
+        out.push((-94i8) as u8);
+        out.push(agc_gain);
+        out.push(fft_gain as u8);
+        out.extend_from_slice(&0u64.to_le_bytes()); // transport counter (offset 39)
+        out.extend_from_slice(&seq_num.to_le_bytes()); // fresh counter (offset 47)
+        out.extend_from_slice(&seq_num.to_le_bytes()); // request counter (offset 51)
+        out.push(3); // PHY: VHT (offset 55)
+        out.push(3); // LTF: VHT-LTF (offset 56)
+        out.push(1); // width: 20 MHz (offset 57)
+        for &sample in payload {
+            out.push(sample as u8);
+        }
+        debug_assert_eq!(out.len(), usize::from(CSI_HEADER_LEN_V9) + payload.len());
+        out
+    }
+
+    /// Build a default 58-byte V9 record with gain valid (`agc=42, fft=-7`).
+    fn build_record(seq_num: u32, payload: &[i8]) -> Vec<u8> {
+        build_record_v9(
+            seq_num,
+            RAW_CSI_FLAG_WIFI_RX_TS_VALID | RAW_CSI_FLAG_FRESH | RAW_CSI_FLAG_GAIN_VALID,
+            42,
+            -7,
+            payload,
+        )
+    }
+
+    /// Build a legacy 64-byte V8 record header plus payload.
+    fn build_record_v8(seq_num: u32, payload: &[i8]) -> Vec<u8> {
+        let num_sc = (payload.len() / 2) as u16;
+        let csi_len = payload.len() as u16;
+        let mut out = Vec::with_capacity(usize::from(CSI_HEADER_LEN_V8) + payload.len());
         out.extend_from_slice(&RAW_CSI_RECORD_MAGIC.to_le_bytes());
         out.push(RAW_CSI_RECORD_VERSION_V8);
-        out.push(CSI_HEADER_LEN);
+        out.push(CSI_HEADER_LEN_V8);
         out.push(5); // chip: C5
         out.push(RAW_CSI_FLAG_WIFI_RX_TS_VALID | RAW_CSI_FLAG_FRESH);
         out.extend_from_slice(&seq_num.to_le_bytes());
@@ -1140,24 +1344,24 @@ mod tests {
         out.extend_from_slice(&0xb78d_3a15_354a_d161u64.to_le_bytes());
         out.extend_from_slice(&1_000_000u64.to_le_bytes());
         out.extend_from_slice(&999_000u32.to_le_bytes());
-        out.extend_from_slice(&0u64.to_le_bytes());
+        out.extend_from_slice(&0u64.to_le_bytes()); // legacy wifi_rx_start_ts_ns
         out.push(149);
         out.push((-35i8) as u8);
         out.push((-94i8) as u8);
-        out.extend_from_slice(&0u64.to_le_bytes()); // transport counter
-        out.extend_from_slice(&seq_num.to_le_bytes()); // fresh counter
-        out.extend_from_slice(&seq_num.to_le_bytes()); // request counter
+        out.extend_from_slice(&0u64.to_le_bytes()); // transport counter (offset 45)
+        out.extend_from_slice(&seq_num.to_le_bytes()); // fresh counter (offset 53)
+        out.extend_from_slice(&seq_num.to_le_bytes()); // request counter (offset 57)
         out.push(3); // PHY: VHT
         out.push(3); // LTF: VHT-LTF
         out.push(1); // width: 20 MHz
         for &sample in payload {
             out.push(sample as u8);
         }
-        debug_assert_eq!(out.len(), usize::from(CSI_HEADER_LEN) + payload.len());
+        debug_assert_eq!(out.len(), usize::from(CSI_HEADER_LEN_V8) + payload.len());
         out
     }
 
-    /// Build one complete frame with explicit envelope counters.
+    /// Build one complete V9 frame with explicit envelope counters.
     fn build_frame(
         stream_sequence: u64,
         fresh_record_total: u64,
@@ -1166,8 +1370,8 @@ mod tests {
         payload: &[i8],
     ) -> Vec<u8> {
         let mut record = build_record(stream_sequence as u32, payload);
-        // The record mirrors the envelope's backpressure total.
-        set_u64(&mut record, 45, backpressure_total);
+        // The V9 record mirrors the envelope's backpressure total at offset 39.
+        set_u64(&mut record, 39, backpressure_total);
         let prefix = build_prefix(
             stream_sequence,
             fresh_record_total,
@@ -1181,9 +1385,25 @@ mod tests {
         out
     }
 
-    /// Build a plain valid frame where every counter is `seq`.
+    /// Build a plain valid V9 frame where every counter is `seq`.
     fn valid_frame(seq: u64, payload: &[i8]) -> Vec<u8> {
         build_frame(seq, seq, 0, 0, payload)
+    }
+
+    /// Build a plain valid legacy V8 frame where every counter is `seq`.
+    fn valid_frame_v8(seq: u64, payload: &[i8]) -> Vec<u8> {
+        let record = build_record_v8(seq as u32, payload);
+        let mut out = build_prefix_with_version(
+            RAW_CSI_RECORD_VERSION_V8,
+            seq,
+            seq,
+            record.len() as u16,
+            0,
+            0,
+            SESSION,
+        );
+        out.extend_from_slice(&record);
+        out
     }
 
     /// Decode every byte in `bytes`, asserting a clean end of stream.
@@ -1206,10 +1426,11 @@ mod tests {
 
         let packet = &packets[0];
         assert_eq!(packet.frame.stream_sequence, 1);
-        assert_eq!(packet.frame.record_len, 64 + 4);
+        assert_eq!(packet.frame.record_version, RAW_CSI_RECORD_VERSION_V9);
+        assert_eq!(packet.frame.record_len, 58 + 4);
         assert_eq!(packet.frame.session_id, SESSION);
         assert_eq!(packet.csi.magic, RAW_CSI_RECORD_MAGIC);
-        assert_eq!(packet.csi.version, RAW_CSI_RECORD_VERSION_V8);
+        assert_eq!(packet.csi.version, RAW_CSI_RECORD_VERSION_V9);
         assert_eq!(packet.csi.header_len, CSI_HEADER_LEN);
         assert_eq!(packet.csi.num_sc, 2);
         assert_eq!(packet.csi.csi_len_bytes, 4);
@@ -1217,6 +1438,12 @@ mod tests {
         assert_eq!(packet.csi.channel, 149);
         assert_eq!(packet.csi.rssi_dbm, -35);
         assert_eq!(packet.csi.noise_floor_dbm, -94);
+        assert_eq!(packet.csi.agc_gain, 42);
+        assert_eq!(packet.csi.fft_gain, -7);
+        assert!(packet.csi.gain_valid());
+        assert_eq!(packet.valid_agc_gain(), Some(42));
+        assert_eq!(packet.valid_fft_gain(), Some(-7));
+        assert_eq!(packet.valid_gain(), Some((42, -7)));
         assert_eq!(packet.csi.chip_name(), "C5");
         assert_eq!(packet.csi.phy_mode_name(), "vht");
         assert_eq!(packet.csi.ltf_type_name(), "vht-ltf");
@@ -1224,6 +1451,66 @@ mod tests {
         assert!(packet.csi.is_fresh());
         assert_eq!(packet.valid_wifi_rx_ts_us(), Some(999_000));
         assert_eq!(packet.valid_noise_floor_dbm(), Some(-94));
+        assert_eq!(packet.iq_raw, payload);
+    }
+
+    #[test]
+    fn treats_v9_gain_as_unknown_when_flag_is_clear() {
+        let record = build_record_v9(
+            1,
+            RAW_CSI_FLAG_WIFI_RX_TS_VALID | RAW_CSI_FLAG_FRESH,
+            0,
+            0,
+            &[1, 2],
+        );
+        let mut frame = build_prefix(1, 1, record.len() as u16, 0, 0, SESSION);
+        frame.extend_from_slice(&record);
+
+        let packets = decode_all(&frame);
+        let packet = &packets[0];
+        assert_eq!(packet.csi.version, RAW_CSI_RECORD_VERSION_V9);
+        assert!(!packet.csi.gain_valid());
+        assert_eq!(packet.valid_agc_gain(), None);
+        assert_eq!(packet.valid_fft_gain(), None);
+        assert_eq!(packet.valid_gain(), None);
+    }
+
+    #[test]
+    fn skips_v9_header_extension_bytes() {
+        let payload = [10, 20, -30, 40];
+        let extension = [0xde, 0xad, 0xbe, 0xef, 0x01, 0x02, 0x03, 0x04];
+        let mut record = build_record(1, &payload);
+        // Splice extension bytes between the 58-byte base header and the payload.
+        let header_len = CSI_HEADER_LEN_V9 + extension.len() as u8;
+        record[3] = header_len;
+        record.splice(
+            usize::from(CSI_HEADER_LEN_V9)..usize::from(CSI_HEADER_LEN_V9),
+            extension,
+        );
+
+        let mut frame = build_prefix(1, 1, record.len() as u16, 0, 0, SESSION);
+        frame.extend_from_slice(&record);
+
+        let packets = decode_all(&frame);
+        assert_eq!(packets.len(), 1);
+        assert_eq!(packets[0].csi.header_len, header_len);
+        assert_eq!(packets[0].iq_raw, payload);
+    }
+
+    #[test]
+    fn decodes_legacy_v8_frame_with_unknown_gain() {
+        let payload = [10, 20, -30, 40];
+        let packets = decode_all(&valid_frame_v8(1, &payload));
+        assert_eq!(packets.len(), 1);
+
+        let packet = &packets[0];
+        assert_eq!(packet.frame.record_version, RAW_CSI_RECORD_VERSION_V8);
+        assert_eq!(packet.csi.version, RAW_CSI_RECORD_VERSION_V8);
+        assert_eq!(packet.csi.header_len, CSI_HEADER_LEN_V8);
+        assert_eq!(packet.csi.agc_gain, 0);
+        assert_eq!(packet.csi.fft_gain, 0);
+        assert!(!packet.csi.gain_valid());
+        assert_eq!(packet.valid_gain(), None);
         assert_eq!(packet.iq_raw, payload);
     }
 
@@ -1329,6 +1616,19 @@ mod tests {
                 },
             },
             Rejection {
+                name: "prefix and record version mismatch",
+                corrupt: |frame| frame[62] = RAW_CSI_RECORD_VERSION_V8,
+                matches: |error| {
+                    matches!(
+                        error,
+                        DecodeError::UnsupportedRecordVersion {
+                            offset: 62,
+                            found: RAW_CSI_RECORD_VERSION_V8
+                        }
+                    )
+                },
+            },
+            Rejection {
                 name: "prefix length",
                 corrupt: |frame| set_u16(frame, 6, 64),
                 matches: |error| {
@@ -1360,15 +1660,24 @@ mod tests {
             },
             Rejection {
                 name: "short record header",
-                corrupt: |frame| frame[63] = 60,
-                matches: |error| matches!(error, DecodeError::RecordHeaderTooShort { found: 60, .. }),
+                corrupt: |frame| frame[63] = 56,
+                matches: |error| {
+                    matches!(
+                        error,
+                        DecodeError::RecordHeaderTooShort {
+                            found: 56,
+                            minimum: CSI_HEADER_LEN_V9,
+                            ..
+                        }
+                    )
+                },
             },
             Rejection {
                 name: "zero payload length",
                 corrupt: |frame| {
                     set_u16(frame, 70, 0); // num_sc
                     set_u16(frame, 72, 0); // csi_len
-                    set_u16(frame, 32, 64); // envelope: header only
+                    set_u16(frame, 32, u16::from(CSI_HEADER_LEN_V9)); // envelope: header only
                 },
                 matches: |error| matches!(error, DecodeError::ZeroPayloadLength { .. }),
             },
@@ -1390,7 +1699,7 @@ mod tests {
             },
             Rejection {
                 name: "record length mismatch",
-                corrupt: |frame| set_u16(frame, 32, 64), // drops the 2-byte payload
+                corrupt: |frame| set_u16(frame, 32, u16::from(CSI_HEADER_LEN_V9)), // drops the 2-byte payload
                 matches: |error| matches!(error, DecodeError::RecordLengthMismatch { .. }),
             },
             Rejection {
@@ -1410,11 +1719,12 @@ mod tests {
             },
             Rejection {
                 name: "transport counter mismatch",
-                corrupt: |frame| set_u64(frame, 105, 7), // record transport counter
+                corrupt: |frame| set_u64(frame, 99, 7), // V9 record transport counter (60 + 39)
                 matches: |error| {
                     matches!(
                         error,
                         DecodeError::CounterMismatch {
+                            offset: 99,
                             field: "transport_counter",
                             ..
                         }
@@ -1449,11 +1759,26 @@ mod tests {
             Rejection {
                 name: "changed session id",
                 corrupt: |frame| {
-                    let mut second = build_prefix(2, 2, 66, 0, 0, [0x22; SESSION_ID_LEN]);
-                    second.extend_from_slice(&build_record(2, &[3, 4]));
+                    let record = build_record(2, &[3, 4]);
+                    let mut second =
+                        build_prefix(2, 2, record.len() as u16, 0, 0, [0x22; SESSION_ID_LEN]);
+                    second.extend_from_slice(&record);
                     frame.extend_from_slice(&second);
                 },
                 matches: |error| matches!(error, DecodeError::SessionChanged { .. }),
+            },
+            Rejection {
+                name: "version switch mid-stream",
+                corrupt: |frame| frame.extend_from_slice(&valid_frame_v8(2, &[3, 4])),
+                matches: |error| {
+                    matches!(
+                        error,
+                        DecodeError::UnsupportedRecordVersion {
+                            found: RAW_CSI_RECORD_VERSION_V8,
+                            ..
+                        }
+                    )
+                },
             },
             Rejection {
                 name: "stream sequence does not increase",
@@ -1523,10 +1848,14 @@ mod tests {
         // The counters these cases test are seeded by the first frame, so the
         // table's `corrupt` only appends the offending frame; the prefix is
         // built here with the starting values each row expects.
-        for (case, first) in sequence_rejections()
-            .into_iter()
-            .zip([(1, 1, 5, 0), (1, 1, 0, 0), (1, 1, 0, 0), (1, 1, 5, 0), (1, 1, 0, 5)])
-        {
+        for (case, first) in sequence_rejections().into_iter().zip([
+            (1, 1, 5, 0),
+            (1, 1, 0, 0),
+            (1, 1, 0, 0),
+            (1, 1, 0, 0),
+            (1, 1, 5, 0),
+            (1, 1, 0, 5),
+        ]) {
             let (seq, fresh, drops, backpressure) = first;
             let mut bytes = build_frame(seq, fresh, drops, backpressure, &[1, 2]);
             (case.corrupt)(&mut bytes);
@@ -1594,15 +1923,14 @@ mod tests {
         assert!(decoder.next_frame().expect("waiting for body").is_none());
         assert!(matches!(
             decoder.finish(),
-            Err(DecodeError::Truncated { needed, available: 70, .. }) if needed == 126
+            Err(DecodeError::Truncated { needed, available: 70, .. }) if needed == 120
         ));
     }
-
 
     #[test]
     fn treats_zero_noise_floor_sentinel_as_unknown() {
         let mut frame = valid_frame(1, &[1, 2]);
-        frame[104] = (-128i8) as u8; // 60 + 44
+        frame[96] = (-128i8) as u8; // 60 + 36 (V9 noise_floor_dbm)
         let mut decoder = FrameStreamDecoder::new();
         decoder.push(&frame);
         let packet = decoder.next_frame().expect("frame").expect("complete");
@@ -1616,11 +1944,13 @@ mod tests {
         assert_eq!(decoder.frames_decoded(), 0);
         assert_eq!(decoder.bytes_consumed(), 0);
         assert!(decoder.session_id().is_none());
+        assert!(decoder.record_version().is_none());
 
         decoder.push(&valid_frame(1, &[1, 2]));
         assert!(decoder.next_frame().expect("frame").is_some());
         assert_eq!(decoder.frames_decoded(), 1);
-        assert_eq!(decoder.bytes_consumed(), 126); // 60-byte prefix + 66-byte record
+        assert_eq!(decoder.bytes_consumed(), 120); // 60-byte prefix + 60-byte V9 record (58 + 2)
         assert_eq!(decoder.session_id(), Some(SESSION));
+        assert_eq!(decoder.record_version(), Some(RAW_CSI_RECORD_VERSION_V9));
     }
 }

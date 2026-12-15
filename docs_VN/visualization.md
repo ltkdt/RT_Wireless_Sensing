@@ -86,8 +86,9 @@ gạch chéo. Di chuột lên một ô chỉ hiện một dòng định danh
 số của giây đó.
 
 Mọi giá trị đều được tính trong Rust từ chính tệp `.bin` — tiền tố HTTP 60 byte
-và header bản ghi CSI 64 byte — rồi gửi trong trường `diagnostics` của payload,
-nên có thể xuất cùng các con số đó bằng `--json` để phân tích ngoại tuyến.
+và header bản ghi CSI V9 58 byte (hoặc V8 cũ 64 byte) — rồi gửi trong trường
+`diagnostics` của payload, nên có thể xuất cùng các con số đó bằng `--json` để
+phân tích ngoại tuyến.
 
 #### Tổng quan capture
 
@@ -125,7 +126,7 @@ và `seconds[].partial`.
 | `slots_per_second` | Số cột của lưới (PPS danh định làm tròn một lần) |
 | `origin_ticks` | `device_ticks_us` ứng với mốc thời gian `0.0` |
 | `capture_end` | `true` với tệp ngoại tuyến, `false` với biên cửa sổ trực tiếp |
-| `records[]` | Một dòng cho mỗi bản ghi nhận được: khe, độ lệch khe, Δstream, Δdrop, Δbackpressure, Δticks, Δwifi_rx, RSSI/noise/SNR, flags, kênh/PHY/độ rộng |
+| `records[]` | Một dòng cho mỗi bản ghi nhận được: khe, độ lệch khe, `device_ticks_us`, `wifi_rx_ts_us`, `agc_gain`, `fft_gain`, Δstream, Δdrop, Δbackpressure, Δ`device_ticks_us`, Δ`wifi_rx_ts_us`, RSSI/noise/SNR, flags, kênh/PHY/độ rộng |
 | `empty_slots[]` | Một dòng cho mỗi khe không có bản ghi: nguyên nhân, số khung bị mất, bản ghi biên |
 | `seconds[]` | Thống kê từng giây: số lượng, khoảng Δtick, cụm trống, độ lệch khe, bộ đếm theo tầng, chất lượng vô tuyến, bất thường |
 | `records_past_span` | Số bản ghi đến sau khoảng đã khai báo; chúng có trong `records[]` nhưng không có khe riêng nên không phải độ phủ |

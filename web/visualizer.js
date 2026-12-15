@@ -1018,7 +1018,8 @@ const FLAG_LABELS = [
     [1, 'first-word-invalid'],
     [2, 'rx-ts-valid'],
     [4, 'rx-start-ts-valid'],
-    [8, 'fresh']
+    [8, 'fresh'],
+    [16, 'gain-valid']
 ];
 
 // `null`/`undefined` render as an em dash instead of "null".
@@ -1705,13 +1706,24 @@ class DiagnosticView {
             html += this.detailRow('seq_num', 'saturated copy of stream_sequence (cross-check only)', `${record.seq_num}`);
             html += this.detailRow(
                 'device_ticks_us',
-                'device monotonic clock, µs; slot offset = ticks − slot start (sign = late/early)',
+                'device monotonic clock, µs; slot offset = device_ticks_us − slot start (sign = late/early)',
                 `${record.device_ticks_us} µs (${relative.toFixed(6)} s, offset ${record.slot_offset_us} µs)`
             );
             html += this.detailRow(
-                'Δticks / Δwifi_rx_ts_us',
+                'Δdevice_ticks_us / Δwifi_rx_ts_us',
                 'intervals vs previous record; stable Δ(driver) with fluctuating Δ(device) ⇒ delay is after the driver',
                 `${orDash(record.delta_ticks_us)} µs / ${orDash(record.delta_wifi_rx_us)} µs`
+            );
+            const rawWifiRxTs = record.wifi_rx_ts_us != null ? `${record.wifi_rx_ts_us} µs` : '—';
+            html += this.detailRow(
+                'device_ticks_us / wifi_rx_ts_us',
+                'raw monotonic device clock vs driver RX timestamp, µs',
+                `${record.device_ticks_us} µs / ${rawWifiRxTs}`
+            );
+            html += this.detailRow(
+                'agc_gain / fft_gain',
+                'receiver AGC gain index and FFT gain (valid when gain-valid flag is set; — on V8 or unsupported chips)',
+                `${orDash(record.agc_gain)} / ${orDash(record.fft_gain)}`
             );
             html += this.detailRow(
                 'Δstream_sequence',
@@ -1737,7 +1749,7 @@ class DiagnosticView {
                 `${record.rssi_dbm} / ${orDash(record.noise_floor_dbm)} / ${orDash(record.snr_db)} dB`,
                 'tx'
             );
-            html += this.detailRow('flags', 'fresh / first-word-invalid / rx-ts-valid labels', flagLabels(record.flags));
+            html += this.detailRow('flags', 'fresh / first-word-invalid / rx-ts-valid / gain-valid labels', flagLabels(record.flags));
             html += this.detailRow(
                 'channel / phy / width',
                 'normally constant per session; a mid-run change is worth a warning',

@@ -10,8 +10,8 @@ use std::{
 
 use rt_wireless_sensing::{
     csi_header::{
-        CSI_HEADER_LEN, CsiHeader, RAW_CSI_FLAG_FRESH, RAW_CSI_FLAG_WIFI_RX_TS_VALID,
-        RAW_CSI_RECORD_MAGIC, RAW_CSI_RECORD_VERSION_V8,
+        CSI_HEADER_LEN, CsiHeader, RAW_CSI_FLAG_FRESH, RAW_CSI_FLAG_GAIN_VALID,
+        RAW_CSI_FLAG_WIFI_RX_TS_VALID, RAW_CSI_RECORD_MAGIC, RAW_CSI_RECORD_VERSION_V9,
     },
     decoder::{
         CsiPacket, HTTP_FRAME_PREFIX_LEN_U16, HttpFrameHeader, RAW_CSI_PROTOCOL_VERSION,
@@ -211,7 +211,7 @@ fn packet(sample: Sample) -> CsiPacket {
         frame: HttpFrameHeader {
             magic: RAW_CSI_RESPONSE_MAGIC,
             version: RAW_CSI_PROTOCOL_VERSION,
-            record_version: RAW_CSI_RECORD_VERSION_V8,
+            record_version: RAW_CSI_RECORD_VERSION_V9,
             header_len: HTTP_FRAME_PREFIX_LEN_U16,
             session_id: [0x11; SESSION_ID_LEN],
             stream_sequence: sample.stream_sequence,
@@ -223,7 +223,7 @@ fn packet(sample: Sample) -> CsiPacket {
         },
         csi: CsiHeader {
             magic: RAW_CSI_RECORD_MAGIC,
-            version: RAW_CSI_RECORD_VERSION_V8,
+            version: RAW_CSI_RECORD_VERSION_V9,
             header_len: CSI_HEADER_LEN,
             chip_code: 5,
             flags: RAW_CSI_FLAG_FRESH | RAW_CSI_FLAG_WIFI_RX_TS_VALID,
@@ -233,10 +233,11 @@ fn packet(sample: Sample) -> CsiPacket {
             device_id: 0xb78d_3a15_354a_d161,
             device_ticks_us: sample.ticks_us,
             wifi_rx_ts_us: (sample.ticks_us / 1_000) as u32,
-            wifi_rx_start_ts_ns: 0,
             channel: 149,
             rssi_dbm: sample.rssi_dbm,
             noise_floor_dbm: -94,
+            agc_gain: 0,
+            fft_gain: 0,
             transport_counter: sample.backpressure,
             fresh_counter: sample.stream_sequence as u32,
             request_counter: sample.stream_sequence as u32,
@@ -790,4 +791,64 @@ fn declared_span_sets_the_slot_denominator() {
         "loss_ratio must stay a plain ratio, got {}",
         summary.loss_ratio
     );
+}
+
+#[test]
+fn diagnostic_records_expose_raw_wifi_rx_ts_and_v9_gain() {
+    let origin = 5_000_000;
+    let mut pkt_valid_gain = packet(Sample::new(1, origin));
+    pkt_valid_gain.csi.flags |= RAW_CSI_FLAG_GAIN_VALID;
+    pkt_valid_gain.csi.agc_gain = 42;
+    pkt_valid_gain.csi.fft_gain = -7;
+
+    let mut pkt_unknown_gain = packet(Sample::new(2, origin + 10_000));
+    pkt_unknown_gain.csi.flags &= !RAW_CSI_FLAG_WIFI_RX_TS_VALID;
+    pkt_unknown_gain.csi.agc_gain = 99;
+    pkt_unknown_gain.csi.fft_gain = 12;
+
+    let data = prepare_visualization_data_with_options(
+        &[pkt_valid_gain, pkt_unknown_gain],
+        Some("synthetic_v9"),
+        origin,
+        VisualizationOptions {
+            nominal_pps: Some(100.0),
+            diagnostics: true,
+            ..VisualizationOptions::default()
+        },
+    )
+    .expect("prepare");
+
+    let records = &data.diagnostics.as_ref().expect("trace").records;
+    assert_eq!(records.len(), 2);
+
+    assert_eq!(records[0].device_ticks_us, origin);
+    assert_eq!(records[0].wifi_rx_ts_us, Some((origin / 1_000) as u32));
+    assert_eq!(records[0].agc_gain, Some(42));
+    assert_eq!(records[0].fft_gain, Some(-7));
+
+    assert_eq!(records[1].device_ticks_us, origin + 10_000);
+    assert_eq!(records[1].wifi_rx_ts_us, None);
+    assert_eq!(records[1].agc_gain, None);
+    assert_eq!(records[1].fft_gain, None);
+
+    // Legacy V8 capture populates wifi_rx_ts_us and leaves gain fields None.
+    let v8 = VisualizationData::from_file(&rt_wireless_sensing::fixtures::capture_v8()).expect("v8");
+    let first_v8 = &v8.diagnostics.as_ref().expect("trace").records[0];
+    assert_eq!(first_v8.wifi_rx_ts_us, Some(29_448_560));
+    assert_eq!(first_v8.agc_gain, None);
+    assert_eq!(first_v8.fft_gain, None);
+
+    // Older serialized JSON without the new fields still deserializes cleanly.
+    let mut value = serde_json::to_value(&data).expect("serialize");
+    for row in value["diagnostics"]["records"].as_array_mut().unwrap() {
+        let obj = row.as_object_mut().unwrap();
+        obj.remove("wifi_rx_ts_us");
+        obj.remove("agc_gain");
+        obj.remove("fft_gain");
+    }
+    let restored: VisualizationData = serde_json::from_value(value).expect("deserialize");
+    let restored_first = &restored.diagnostics.as_ref().expect("trace").records[0];
+    assert_eq!(restored_first.wifi_rx_ts_us, None);
+    assert_eq!(restored_first.agc_gain, None);
+    assert_eq!(restored_first.fft_gain, None);
 }

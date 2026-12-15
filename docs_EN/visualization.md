@@ -88,9 +88,9 @@ hatched. Hovering a cell shows a one-line identity
 per-second numbers.
 
 Every value is computed in Rust from the `.bin` capture itself — the 60-byte
-HTTP frame prefix and the 64-byte CSI record header — and shipped in the
-`diagnostics` payload field, so the same numbers can be exported with `--json`
-for offline analysis.
+HTTP frame prefix and the 58-byte V9 (or 64-byte legacy V8) CSI record header —
+and shipped in the `diagnostics` payload field, so the same numbers can be
+exported with `--json` for offline analysis.
 
 #### Capture overview
 
@@ -129,7 +129,7 @@ filled. Edges are marked by `capture_end` and `seconds[].partial`.
 | `slots_per_second` | Column count of the grid (nominal PPS rounded once) |
 | `origin_ticks` | `device_ticks_us` that maps to timestamp `0.0` |
 | `capture_end` | `true` for an offline file, `false` for a live window edge |
-| `records[]` | One row per received record: slot, slot offset, Δstream, Δdrop, Δbackpressure, Δticks, Δwifi_rx, RSSI/noise/SNR, flags, channel/PHY/width |
+| `records[]` | One row per received record: slot, slot offset, `device_ticks_us`, `wifi_rx_ts_us`, `agc_gain`, `fft_gain`, Δstream, Δdrop, Δbackpressure, Δ`device_ticks_us`, Δ`wifi_rx_ts_us`, RSSI/noise/SNR, flags, channel/PHY/width |
 | `empty_slots[]` | One row per slot without a record: cause, dropped frames, boundary records |
 | `seconds[]` | Per-second statistics: counts, Δtick intervals, bursts, slot offsets, layer counters, radio quality, anomalies |
 | `records_past_span` | Records that arrived after the declared span; they are in `records[]` but have no slot of their own, so they are not coverage |

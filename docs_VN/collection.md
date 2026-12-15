@@ -3,10 +3,10 @@
 Nguồn: [`src/collection.rs`](../src/collection.rs) · Nhị phân độc lập:
 [`src/bin/collect.rs`](../src/bin/collect.rs)
 
-Mô-đun này giao tiếp với ESP32 chạy firmware
-[ESPectre](https://github.com/francescopace/espectre) và ghi dòng byte CSI thô.
-Nó không phân tích các byte; đó là công việc của
-[decoder](decoder.md).
+Mô-đun này giao tiếp với ESP32 chạy firmware tùy chỉnh của dự án (tách biệt với
+[ESPectre](https://github.com/francescopace/espectre) nhưng tái sử dụng endpoint
+`/espectre/v1/csi` và khung truyền tải của nó) và ghi dòng byte CSI thô. Nó
+không phân tích các byte; đó là công việc của [decoder](decoder.md).
 
 ## Điều mà một lần thu thập thực hiện
 

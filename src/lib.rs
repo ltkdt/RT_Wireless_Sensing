@@ -8,8 +8,8 @@
 //! * [`device`] — read and control the device's traffic generator mode. The
 //!   only module that speaks to the device about its own state, and the only
 //!   place a mode is written.
-//! * [`decoder`] — parse and validate the framed V8 records, incrementally and
-//!   without resynchronizing on corrupt input.
+//! * [`decoder`] — parse and validate the framed V9 (and legacy V8) records,
+//!   incrementally and without resynchronizing on corrupt input.
 //! * [`saving`] — decode a `.bin` capture and export timestamp, amplitude, and
 //!   phase arrays to a `.npz` archive.
 //! * [`dsp`] — synchronous signal processing over decoded CSI arrays
@@ -24,8 +24,9 @@
 //!
 //! [`csi_header`] holds the record schema used by the decoder.
 //!
-//! The layering is intentional: the 60-byte HTTP frame prefix and the 64-byte
-//! CSI record header are different structures and must not be confused.
+//! The layering is intentional: the 60-byte HTTP frame prefix and the 58-byte
+//! V9 (or 64-byte legacy V8) CSI record header are different structures and
+//! must not be confused.
 
 pub mod collection;
 pub mod csi_header;

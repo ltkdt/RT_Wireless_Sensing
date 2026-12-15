@@ -18,8 +18,8 @@
 //!
 //! The collected file is exactly the byte stream returned by
 //! `GET /espectre/v1/csi`, so every frame starts with the 60-byte
-//! [`crate::decoder::HttpFrameHeader`] followed by a 64-byte CSI record header
-//! and its I/Q payload.
+//! [`crate::decoder::HttpFrameHeader`] followed by a 58-byte V9 (or 64-byte
+//! legacy V8) CSI record header and its I/Q payload.
 //!
 //! # Example
 //!

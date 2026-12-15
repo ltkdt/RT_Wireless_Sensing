@@ -1,4 +1,4 @@
-//! Command-line decoder for an ESPectre V8 CSI capture.
+//! Command-line decoder for a raw V9 (or legacy V8) CSI capture.
 //!
 //! Usage:
 //!
@@ -20,7 +20,7 @@ use serde_json::json;
 
 /// Printed when the user asks for help or passes an unknown option.
 const USAGE: &str = "\
-decode an ESPectre V8 CSI capture
+decode a raw V9 (or legacy V8) CSI capture
 
 usage: decode [FILE] [OPTIONS]
 
@@ -239,20 +239,29 @@ fn print_text_record(index: usize, packet: &CsiPacket) {
     let noise = csi
         .valid_noise_floor_dbm()
         .map_or_else(|| "n/a".to_string(), |value| value.to_string());
+    let agc = csi
+        .valid_agc_gain()
+        .map_or_else(|| "n/a".to_string(), |value| value.to_string());
+    let fft = csi
+        .valid_fft_gain()
+        .map_or_else(|| "n/a".to_string(), |value| value.to_string());
     let rx_ts = packet
         .valid_wifi_rx_ts_us()
         .map_or_else(|| "n/a".to_string(), |value| value.to_string());
 
     println!(
-        "#{index:>4} seq={:<6} stream={:<6} dev=0x{:016x} ch={:<3} rssi={:>4}dBm noise={:<4} \
-         chip={:<4} phy={:<7} ltf={:<8} bw={:>3}MHz sc={:<3} bytes={:<3} flags=0x{:02x} \
-         fresh={} ticks={}us rx_ts={}us",
+        "#{index:>4} v{} seq={:<6} stream={:<6} dev=0x{:016x} ch={:<3} rssi={:>4}dBm noise={:<4} \
+         agc={:<3} fft={:<4} chip={:<4} phy={:<7} ltf={:<8} bw={:>3}MHz sc={:<3} bytes={:<3} \
+         flags=0x{:02x} fresh={} ticks={}us rx_ts={}us",
+        csi.version,
         csi.seq_num,
         packet.frame.stream_sequence,
         csi.device_id,
         csi.channel,
         csi.rssi_dbm,
         noise,
+        agc,
+        fft,
         csi.chip_name(),
         csi.phy_mode_name(),
         csi.ltf_type_name(),
@@ -272,16 +281,19 @@ fn print_json_record(index: usize, packet: &CsiPacket) {
     let record = json!({
         "type": "record",
         "index": index,
+        "record_version": csi.version,
         "stream_sequence": packet.frame.stream_sequence,
         "seq_num": csi.seq_num,
         "session_id": hex(&packet.frame.session_id),
         "device_id": csi.device_id,
         "device_ticks_us": csi.device_ticks_us,
         "wifi_rx_ts_us": packet.valid_wifi_rx_ts_us(),
-        "wifi_rx_start_ts_ns": packet.valid_wifi_rx_start_ts_ns(),
         "channel": csi.channel,
         "rssi_dbm": csi.rssi_dbm,
         "noise_floor_dbm": csi.valid_noise_floor_dbm(),
+        "agc_gain": packet.valid_agc_gain(),
+        "fft_gain": packet.valid_fft_gain(),
+        "gain_valid": csi.gain_valid(),
         "chip": csi.chip_name(),
         "phy_mode": csi.phy_mode_name(),
         "ltf_type": csi.ltf_type_name(),

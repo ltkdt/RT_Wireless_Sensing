@@ -5,9 +5,9 @@
 //!
 //! # Architecture
 //!
-//! * **Data Preparation (Rust)**: Decodes the V8 byte stream, validates monotonic
-//!   device clocks, extracts the $N \times 64$ amplitude matrix, and compiles
-//!   measurement metadata.
+//! * **Data Preparation (Rust)**: Decodes the V9 (or legacy V8) byte stream,
+//!   validates monotonic device clocks, extracts the $N \times 64$ amplitude
+//!   matrix, and compiles measurement metadata.
 //! * **Web Visualization (HTML5 / Canvas 2D)**: Pure HTML, CSS, and Vanilla
 //!   JavaScript that renders an interactive, high-performance scientific heatmap
 //!   with colormaps (Viridis, Plasma, Jet), temporal axes, colorbar, and
@@ -120,8 +120,9 @@ pub struct ClassificationResult {
 /// Diagnostic trace for the dashboard's diagnostic view (PPS-deficit analysis).
 ///
 /// Every value comes from the `.bin` capture itself — the 60-byte HTTP frame
-/// prefix and the 64-byte CSI record header — with no decoder change. See
-/// `PLAN.md` ("Diagnostic View") for the design and the classification rules.
+/// prefix and the 58-byte V9 (or 64-byte legacy V8) CSI record header — with
+/// no decoder change. See `PLAN.md` ("Diagnostic View") for the design and the
+/// classification rules.
 ///
 /// The trace is attached to [`VisualizationData`] as an `Option`, so payloads
 /// produced before the diagnostic view existed deserialize with `None` and the
@@ -237,6 +238,18 @@ pub struct DiagnosticRecord {
     pub seq_num: u32,
     /// Device monotonic clock of the sample, in µs.
     pub device_ticks_us: u64,
+    /// Driver receive timestamp, in µs; `None` when
+    /// `RAW_CSI_FLAG_WIFI_RX_TS_VALID` is clear.
+    #[serde(default)]
+    pub wifi_rx_ts_us: Option<u32>,
+    /// Receiver AGC gain index (V9); `None` when `RAW_CSI_FLAG_GAIN_VALID` is
+    /// clear or on legacy V8.
+    #[serde(default)]
+    pub agc_gain: Option<u8>,
+    /// Receiver FFT gain (V9); `None` when `RAW_CSI_FLAG_GAIN_VALID` is clear
+    /// or on legacy V8.
+    #[serde(default)]
+    pub fft_gain: Option<i8>,
     /// Δ`stream_sequence` against the previous record; `None` for the first.
     pub delta_stream: Option<u64>,
     /// Δ`raw_drop_total` against the previous record.
@@ -594,7 +607,7 @@ pub enum LiveDashboardSnapshot {
 pub enum VisualizationError {
     /// File I/O failure.
     Io(io::Error),
-    /// Decoding failure in the V8 parser.
+    /// Decoding failure in the CSI parser.
     Decode(DecodeError),
     /// The input capture contained no complete CSI records.
     NoRecords,
@@ -834,6 +847,9 @@ fn build_diagnostic_trace(
             stream_sequence: packet.frame.stream_sequence,
             seq_num: packet.csi.seq_num,
             device_ticks_us: ticks,
+            wifi_rx_ts_us: packet.valid_wifi_rx_ts_us(),
+            agc_gain: packet.valid_agc_gain(),
+            fft_gain: packet.valid_fft_gain(),
             delta_stream,
             delta_drop,
             delta_backpressure,

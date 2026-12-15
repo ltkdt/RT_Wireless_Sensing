@@ -322,5 +322,91 @@ console.log('\n--- Legacy payload without summary: derive filled_slots ---');
     checkContains('legacy payload counts 2 distinct slots of 4', html, '2 / 4');
 }
 
+console.log('\n--- Timeslot details: raw timestamps and V9 gain ---');
+{
+    const { DiagnosticView } = sandbox;
+    const makeDetailsView = (record) => {
+        const view = Object.create(DiagnosticView.prototype);
+        view.enabled = true;
+        view.selectedCell = { slot: 0, sc: 4 };
+        view.slotGrid = { secondStart: 0, second: 0, slots: 100, grid: [0] };
+        view.data = {
+            amplitudes: [[0, 0, 0, 0, 12.345]],
+            diagnostics: {
+                origin_ticks: 1_000_000,
+                records: [record],
+                empty_slots: [],
+            },
+        };
+        view.detailsBox = document.getElementById('diagDetailsBox');
+        view.diagnosticData = () => view.data.diagnostics;
+        view.records = () => view.data.diagnostics.records;
+        view.emptySlots = () => view.data.diagnostics.empty_slots;
+        view.renderDetails();
+        return view.detailsBox.innerHTML;
+    };
+
+    const v9Html = makeDetailsView({
+        frame: 0,
+        second: 0,
+        slot: 0,
+        slot_offset_us: 0,
+        stream_sequence: 1,
+        seq_num: 1,
+        device_ticks_us: 1_010_000,
+        wifi_rx_ts_us: 999_000,
+        agc_gain: 42,
+        fft_gain: -7,
+        delta_ticks_us: 10_000,
+        delta_wifi_rx_us: 10_000,
+        delta_stream: 1,
+        delta_drop: 0,
+        delta_backpressure: 0,
+        rssi_dbm: -35,
+        noise_floor_dbm: -94,
+        snr_db: 59,
+        flags: 0b11010, // rx-ts-valid | fresh | gain-valid
+        channel: 149,
+        phy_mode_code: 3,
+        channel_width_code: 1,
+    });
+    checkContains('keeps device_ticks_us row', v9Html, '>device_ticks_us<');
+    checkContains('keeps Δdevice_ticks_us / Δwifi_rx_ts_us row', v9Html, '>Δdevice_ticks_us / Δwifi_rx_ts_us<');
+    checkContains('appends device_ticks_us / wifi_rx_ts_us row', v9Html, '>device_ticks_us / wifi_rx_ts_us<');
+    checkContains('shows raw device_ticks_us and wifi_rx_ts_us', v9Html, '1010000 µs / 999000 µs');
+    checkContains('appends agc_gain / fft_gain row', v9Html, '>agc_gain / fft_gain<');
+    checkContains('shows agc_gain and fft_gain values', v9Html, '42 / -7');
+    checkContains('decodes gain-valid flag label', v9Html, 'gain-valid');
+
+    const deltaPos = v9Html.indexOf('Δdevice_ticks_us / Δwifi_rx_ts_us');
+    const rawPos = v9Html.indexOf('device_ticks_us / wifi_rx_ts_us');
+    const gainPos = v9Html.indexOf('agc_gain / fft_gain');
+    check('row order is delta -> raw timestamps -> gain', deltaPos >= 0 && rawPos > deltaPos && gainPos > rawPos, true);
+
+    const v8Html = makeDetailsView({
+        frame: 0,
+        second: 0,
+        slot: 0,
+        slot_offset_us: 0,
+        stream_sequence: 1,
+        seq_num: 1,
+        device_ticks_us: 1_010_000,
+        delta_ticks_us: null,
+        delta_wifi_rx_us: null,
+        delta_stream: null,
+        delta_drop: null,
+        delta_backpressure: null,
+        rssi_dbm: -45,
+        noise_floor_dbm: -95,
+        snr_db: 50,
+        flags: 0b01010, // rx-ts-valid | fresh
+        channel: 149,
+        phy_mode_code: 3,
+        channel_width_code: 1,
+    });
+    checkContains('legacy record without wifi_rx_ts_us shows em dash', v8Html, '1010000 µs / —');
+    checkContains('legacy record without gain shows em dashes', v8Html, '— / —');
+}
+
 console.log(failures === 0 ? '\nALL CHECKS PASSED' : `\n${failures} CHECK(S) FAILED`);
 process.exit(failures === 0 ? 0 : 1);
